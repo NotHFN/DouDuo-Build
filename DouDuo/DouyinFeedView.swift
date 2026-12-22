@@ -2699,7 +2699,10 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             authorTarget = nil
         case .toggleImmersive:
             guard tab != .live else { return }
-            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on.toggle() }
+            // 沉浸模式统一只通过右下角按钮退出，避免双指缩小/下滑手势误退沉浸
+            if !DYImmersiveState.shared.on {
+                withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = true }
+            }
         case .toggleComments:
             guard tab != .live else { return }
             if !showComments, tab == .follow { followCommentItem = DYTwoFingerCurrentVideo.video }
@@ -3114,9 +3117,10 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 .ignoresSafeArea(.container, edges: capsuleOnLeft ? [.bottom, .leading] : [.bottom, .trailing])
                 .ignoresSafeArea(.keyboard)
                 .modifier(DYRailInputLock())
-                .opacity(DYVideoZoomState.hidesChrome ? 0 : 1)
-                .allowsHitTesting(!DYVideoZoomState.hidesChrome)
-                .animation(.easeOut(duration: 0.18), value: DYVideoZoomState.hidesChrome)
+                // 沉浸模式下右下角仅剩极淡退出圆钮，即使放大态也保持可见，方便随时单手一键退出
+                .opacity(DYVideoZoomState.hidesChrome && !DYImmersiveState.shared.on ? 0 : 1)
+                .allowsHitTesting(!(DYVideoZoomState.hidesChrome && !DYImmersiveState.shared.on))
+                .animation(.easeOut(duration: 0.18), value: DYVideoZoomState.hidesChrome && !DYImmersiveState.shared.on)
         }
     }
 
@@ -4379,7 +4383,9 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             withAnimation(.snappy) { authorTarget = nil }
         case .toggleImmersive:
             guard tab != .live else { return }
-            withAnimation(.easeOut(duration: 0.2)) { cleanScreen.toggle() }
+            if !cleanScreen {
+                withAnimation(.easeOut(duration: 0.2)) { cleanScreen = true }
+            }
         case .toggleComments:
             guard tab != .live, commentAweme != nil else { return }
             authorTarget = nil
@@ -5310,9 +5316,10 @@ struct DYUpstreamVideoPage: View {
             }
         }
         .ignoresSafeArea(.container, edges: (vSize == .compact && !DYDuoMetrics.isDuoHardware) ? [.top, .bottom] : .all)
-        .opacity(boost.boosting || DYVideoZoomState.hidesChrome ? 0 : 1)
-        .allowsHitTesting(!DYVideoZoomState.hidesChrome)
-        .animation(.easeOut(duration: 0.15), value: boost.boosting || DYVideoZoomState.hidesChrome)
+        // 沉浸模式下单独视频页右下角仅剩极淡退出圆钮，放大时也保持可用
+        .opacity(boost.boosting || (DYVideoZoomState.hidesChrome && !immersed) ? 0 : 1)
+        .allowsHitTesting(!(DYVideoZoomState.hidesChrome && !immersed))
+        .animation(.easeOut(duration: 0.15), value: boost.boosting || (DYVideoZoomState.hidesChrome && !immersed))
     }
 
     private func conceptStandalonePortraitDock(_ fg: Color, scale: CGFloat, edge: CGFloat) -> some View {

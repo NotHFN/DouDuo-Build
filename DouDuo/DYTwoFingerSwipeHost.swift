@@ -28,6 +28,10 @@ final class DYVideoZoomStore {
             if DYVideoZoomStore.shared.chromeHidden { DYVideoZoomStore.shared.chromeHidden = false }
         }
     }
+    static func clearChromeHide() {
+        chromeOwner = nil
+        if DYVideoZoomStore.shared.chromeHidden { DYVideoZoomStore.shared.chromeHidden = false }
+    }
 }
 
 // MARK: - 双指滑动（窗口级）

@@ -1568,7 +1568,12 @@ struct PlayerPage: View {
             videoOffset = clampedZoomOffset(raw, scale: nextScale, container: bounds)
         }
         let magnified = nextScale > DYVideoFit.releasedScale + 0.02
-        if isDouyinLandscape && magnified { DYLandscapeHUDState.shared.hideControls() }
+        if isDouyinLandscape {
+            if magnified { DYLandscapeHUDState.shared.hideControls() }
+        } else if nextScale > DYVideoFit.pinchFillAbove, !DYImmersiveState.shared.on {
+            // 竖屏双指放大超过阈值自动进入沉浸模式；后续双指缩小 / 还原 / 切条不退出沉浸，统一由右下角退出按钮控制
+            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = true }
+        }
         DYVideoZoomState.set(isActive && (pinchActive || nextScale > DYVideoFit.releasedScale + 0.01),
                              chromeHidden: magnified, owner: playbackID)
     }

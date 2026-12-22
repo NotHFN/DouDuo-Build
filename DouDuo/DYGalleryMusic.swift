@@ -143,6 +143,7 @@ struct DYImageGallery: View {
     var onDoubleTap: (() -> Void)? = nil
 
     @Environment(\.ddCoverLevel) private var coverLevel
+    @Environment(\.verticalSizeClass) private var vSize
     @StateObject private var audio = DYGalleryAudio()
     @State private var playbackID = UUID()
     @State private var prefetchTask: Task<Void, Never>?
@@ -282,6 +283,11 @@ struct DYImageGallery: View {
                         let next = min(4.0, max(0.9, zoomBase * v.magnification))
                         zoomScale = next
                         zoomOffset = clampedOffset(zoomOffset, scale: next, in: geo.size)
+                        if isActive, next > DYVideoFit.pinchFillAbove,
+                           !(vSize == .compact && !DYDuoMetrics.isDuoHardware),
+                           !DYImmersiveState.shared.on {
+                            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = true }
+                        }
                         DYVideoZoomState.set(isActive && next > 1.02, owner: playbackID)
                     }
                     .onEnded { _ in

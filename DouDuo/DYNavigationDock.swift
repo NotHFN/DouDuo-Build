@@ -143,7 +143,11 @@ final class DYPlaybackVisibility {
 @MainActor @Observable
 final class DYImmersiveState {
     static let shared = DYImmersiveState()
-    var on = false
+    var on = false {
+        didSet {
+            if !on { DYVideoZoomState.clearChromeHide() }
+        }
+    }
 }
 
 struct DYImmersiveExitButton: View {
