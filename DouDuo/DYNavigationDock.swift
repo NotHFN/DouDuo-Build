@@ -171,11 +171,15 @@ struct DYImmersiveExitButton: View {
 
 struct DYHiddenWhilePlaying: ViewModifier {
     let enabled: Bool
+    /// 播放中缩小并降至极淡半透明，几乎不挡画面但保留单手一键退出沉浸的视觉提示；暂停时恢复原尺寸与不透明。
+    var playingOpacity: Double = 0.24
+    var playingScale: CGFloat = 0.84
     func body(content: Content) -> some View {
-        let hidden = enabled && !DYPlaybackVisibility.shared.paused
+        let dimmed = enabled && !DYPlaybackVisibility.shared.paused
         content
-            .opacity(hidden ? 0 : 1)
-            .animation(.easeOut(duration: 0.2), value: hidden)
+            .scaleEffect(dimmed ? playingScale : 1)
+            .opacity(dimmed ? playingOpacity : 1)
+            .animation(.easeOut(duration: 0.2), value: dimmed)
             .background(Color.clear.contentShape(Rectangle()))
             .contentShape(Rectangle())
     }
