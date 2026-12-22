@@ -64,11 +64,13 @@ extension View {
         item: Binding<Item?>,
         edgeWidth: CGFloat? = nil,
         bottomExcludeHeight: CGFloat = 0,
+        disableSwipeBackInLandscape: Bool = false,
         onCoverChange: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder content: @escaping (Item, DYSlideCloseAction) -> Content
     ) -> some View {
         modifier(DYHorizontalSlidePresenter(item: item, edgeWidth: edgeWidth,
                                             bottomExcludeHeight: bottomExcludeHeight,
+                                            disableSwipeBackInLandscape: disableSwipeBackInLandscape,
                                             onCoverChange: onCoverChange, content: content))
     }
 }
@@ -82,6 +84,7 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
     @Binding var item: Item?
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
+    var disableSwipeBackInLandscape = false
     let onCoverChange: (Bool) -> Void
     @ViewBuilder var content: (Item, DYSlideCloseAction) -> Panel
     @State private var session: DYSlideSession<Item>?
@@ -187,6 +190,7 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
                                                 dismissSignal: dismissSignal,
                                                 edgeWidth: edgeWidth,
                                                 bottomExcludeHeight: bottomExcludeHeight,
+                                                disableSwipeBackInLandscape: disableSwipeBackInLandscape,
                                                 onFinishedDismiss: { after in
                             beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
                         }) { close in
@@ -206,6 +210,7 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
     let dismissSignal: Int
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
+    var disableSwipeBackInLandscape = false
     let onFinishedDismiss: ((() -> Void)?) -> Void
     let content: (DYSlideCloseAction) -> Panel
 
@@ -226,6 +231,7 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
         let vc = DYInteractiveSlideHostController(onFinishedDismiss: onFinishedDismiss, content: content)
         vc.edgeWidth = edgeWidth
         vc.bottomExcludeHeight = bottomExcludeHeight
+        vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
         return vc
     }
 
@@ -233,6 +239,7 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
         vc.onFinishedDismiss = onFinishedDismiss
         vc.edgeWidth = edgeWidth
         vc.bottomExcludeHeight = bottomExcludeHeight
+        vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
         if context.coordinator.lastDismissSignal != dismissSignal {
             context.coordinator.lastDismissSignal = dismissSignal
             vc.dismissAnimated()
@@ -260,6 +267,12 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     var onFinishedDismiss: ((() -> Void)?) -> Void
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
+    var disableSwipeBackInLandscape = false
+
+    /// 直板机横屏全屏播放视频时，左右滑动完全让给进度条快进/快退，不误触滑退关闭视频
+    private var swipeBackBlockedForLandscape: Bool {
+        disableSwipeBackInLandscape && traitCollection.verticalSizeClass == .compact && !DYDuoMetrics.isDuoHardware
+    }
     private var hosting: UIHostingController<Panel>?
     private let scrimView = UIView()
     private let pageContainer = UIView()
@@ -493,7 +506,7 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     }
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        guard !closing, presentedViewController == nil, hosting?.presentedViewController == nil,
+        guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
               let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1 else { return false }
         let refView = view ?? pg.view
@@ -515,7 +528,7 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        guard !closing, presentedViewController == nil, hosting?.presentedViewController == nil,
+        guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
               let otherPan = other as? UIPanGestureRecognizer,
               otherPan.minimumNumberOfTouches <= 1 else { return false }

@@ -1721,6 +1721,7 @@ struct DYListPlayer: View {
     let loadOlder: (() async -> [DYAweme])?
     let onAuthor: (DYAweme) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var vSize
     @State private var preloader = DYPreloader()
     @State private var showComments = false
     @State private var toast: String?
@@ -1797,8 +1798,8 @@ struct DYListPlayer: View {
                 }
             }
         }
-        // 左缘右滑返回上一层（博主主页由外层 1:1 滑出容器接管时关闭重复识别；我的 / 搜索 / 消息里点开的视频保留）
-        .dyEdgeBack(enabled: onAnimatedClose == nil && searchSession == nil) { closePlayer() }
+        // 左缘右滑返回上一层（博主主页由外层 1:1 滑出容器接管时、以及直板机横屏全屏让给左右滑快进时关闭）
+        .dyEdgeBack(enabled: onAnimatedClose == nil && searchSession == nil && !(vSize == .compact && !DYDuoMetrics.isDuoHardware)) { closePlayer() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
         .accessibilityValue(playback.currentID ?? "")
@@ -3811,6 +3812,7 @@ struct DYAuthorScreen: View {
             item: $player,
             edgeWidth: swipeLeftProfile ? nil : 48,
             bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true,
             onCoverChange: { active in
                 onWorkPresentationChange?(active)
                 if !active {

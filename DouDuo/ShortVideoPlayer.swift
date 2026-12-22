@@ -620,8 +620,8 @@ struct PlayerPage: View {
     /// 评论打开且外屏要把横屏视频移到评论上方：四种界面都一样
     private var showsVideoAboveComments: Bool { isActive && commentVideoFrame != nil }
 
-    /// 直板机横屏全屏模式（走官方抖音式默认沉浸 + 单击唤出控制层）
-    private var isDouyinLandscape: Bool { vSize == .compact && !DYDuoMetrics.isDuoHardware }
+    /// 直板机横屏全屏模式（走官方抖音式默认沉浸 + 单击唤出控制层；经典布局保持原样）
+    private var isDouyinLandscape: Bool { vSize == .compact && !DYDuoMetrics.isDuoHardware && !usesClassicVideoLayout }
     /// 横屏紧凑高度（直板机横屏 / 外屏横放）默认完整显示，避免 16:9 视频被 19.5:9 屏幕裁掉上下 ~18% 画面。
     private var effectiveFillWidth: Bool { vSize == .compact ? landscapeFill : fillWidth }
     private var fillsVideoPlane: Bool { effectiveFillWidth && !showsVideoAboveComments }
@@ -762,7 +762,7 @@ struct PlayerPage: View {
         .overlay(alignment: .bottom) {
             if isDouyinLandscape {
                 let hud = DYLandscapeHUDState.shared
-                if isActive && ((!hud.screenLocked && (hud.controlsVisible || !isPlaying)) || seeking) {
+                if isActive && !hud.screenLocked && (hud.controlsVisible || !isPlaying || seeking) {
                     DDClockReader(clock: clock) { cur in
                         progressBar(cur)
                             .allowsHitTesting(!hud.screenLocked)
@@ -1196,6 +1196,7 @@ struct PlayerPage: View {
 
     /// 长按加速开始/结束。手势层和右侧按钮（DYBoostControl）共用。
     private func handleLongPress(_ pressing: Bool) {
+        if pressing && isDouyinLandscape && DYLandscapeHUDState.shared.screenLocked { return }
 
         if let v = vlc {
             if pressing { v.setRate(2); rateBoost = true } else if rateBoost { v.setRate(Float(effectiveRate)); rateBoost = false }
@@ -1220,7 +1221,7 @@ struct PlayerPage: View {
     }
 
     private func beginSeekGesture() {
-        guard duration > 0 else { return }
+        guard duration > 0, !(isDouyinLandscape && DYLandscapeHUDState.shared.screenLocked) else { return }
         // 能看见、能拖，就把这一条切成当前条；否则 seek 被 canControlPlayback 拦掉，
         // 只剩预览小图在动，松手后画面不动（真机日志：DDSEEKNET ... 未起播 tcs=0）。
         if !canControlPlayback {
@@ -1232,6 +1233,10 @@ struct PlayerPage: View {
         holdAnchor = current
         seekPreview = current
         seeking = true
+        if isDouyinLandscape {
+            DYLandscapeHUDState.shared.seeking = true
+            DYLandscapeHUDState.shared.pauseAutoHide()
+        }
     }
 
     private func changeSeekGesture(_ dx: CGFloat, _ w: CGFloat) {
@@ -1242,7 +1247,10 @@ struct PlayerPage: View {
     }
 
     private func endSeekGesture() {
-        if seeking { finishSeek() }
+        if seeking {
+            finishSeek()
+            if isDouyinLandscape { DYLandscapeHUDState.shared.bumpAutoHide(paused: !isPlaying) }
+        }
     }
 
     /// 松手：取消还没出来的预览小图（不再占加载线程），跳过去，量「松手 → 真正在播」用了多久
@@ -1251,6 +1259,7 @@ struct PlayerPage: View {
         let target = seekPreview
         let probe = DDSeekProbe.drain()
         seekTo(target); seeking = false; previewImage = nil
+        if isDouyinLandscape { DYLandscapeHUDState.shared.seeking = false }
         guard let p = player, vlc == nil else { return }
         let t0 = Date(), gen = seekGen
         func check(_ n: Int) {
@@ -1309,6 +1318,7 @@ struct PlayerPage: View {
                 }
             },
             onDoubleTap: { _, _ in
+                guard !(isDouyinLandscape && DYLandscapeHUDState.shared.screenLocked) else { return }
                 if isZoomed {
                     withAnimation(.snappy(duration: 0.22)) { resetZoom() }
                 } else {
@@ -1325,13 +1335,13 @@ struct PlayerPage: View {
             onSeekChanged: { dx, w in changeSeekGesture(dx, w) },
             onSeekEnded: { endSeekGesture() },
             verticalFirst: true,
-            onHorizontalSwipe: navigationSwipes && onHorizontalDrag == nil ? { left in
+            onHorizontalSwipe: !isDouyinLandscape && navigationSwipes && onHorizontalDrag == nil ? { left in
                 if left { onSwipeLeft?() } else { onSwipeRight?() }
             } : nil,
-            onHorizontalDrag: onHorizontalDrag,
-            onHorizontalDragEnd: onHorizontalDragEnd,
-            onRightEdgeSwipeLeft: onRightEdgeSwipeLeft,
-            fullScreenSwipeLeftOpensAuthor: swipeLeftProfile && onRightEdgeSwipeLeft != nil && !cleanScreen,
+            onHorizontalDrag: isDouyinLandscape ? nil : onHorizontalDrag,
+            onHorizontalDragEnd: isDouyinLandscape ? nil : onHorizontalDragEnd,
+            onRightEdgeSwipeLeft: isDouyinLandscape ? nil : onRightEdgeSwipeLeft,
+            fullScreenSwipeLeftOpensAuthor: !isDouyinLandscape && swipeLeftProfile && onRightEdgeSwipeLeft != nil && !cleanScreen,
             isZoomed: isZoomed,
             onPinchBegan: { center, bounds in beginPinch(center: center, bounds: bounds) },
             onPinchChanged: { relScale, center, bounds in changePinch(relScale: relScale, center: center, bounds: bounds) },
@@ -1522,6 +1532,7 @@ struct PlayerPage: View {
     }
 
     private func beginPinch(center: CGPoint, bounds: CGSize) {
+        guard !(isDouyinLandscape && DYLandscapeHUDState.shared.screenLocked) else { return }
         pinchActive = true
         pinchBaseScale = videoScale
         pinchBaseOffset = videoOffset
@@ -1532,6 +1543,7 @@ struct PlayerPage: View {
     }
 
     private func changePinch(relScale: CGFloat, center: CGPoint, bounds: CGSize) {
+        guard pinchActive else { return }
         let nextScale = min(Self.maxZoomScale, max(0.8, pinchBaseScale * relScale))
         videoScale = nextScale
         if nextScale <= 1.001 {
@@ -1549,6 +1561,7 @@ struct PlayerPage: View {
     }
 
     private func endPinch(finalScale: CGFloat) {
+        guard pinchActive else { return }
         pinchActive = false
         if videoScale > DYVideoFit.pinchFillAbove {
             DYVideoZoomState.set(isActive, owner: playbackID)
@@ -1566,6 +1579,7 @@ struct PlayerPage: View {
     }
 
     private func cancelPinch() {
+        guard pinchActive else { return }
         pinchActive = false
         let scale = pinchBaseScale
         let offset = pinchBaseOffset
@@ -1668,7 +1682,10 @@ struct PlayerPage: View {
                         if !seeking {
                             holdAnchor = current
                             seeking = true
-                            if isDouyinLandscape { DYLandscapeHUDState.shared.pauseAutoHide() }
+                            if isDouyinLandscape {
+                                DYLandscapeHUDState.shared.seeking = true
+                                DYLandscapeHUDState.shared.pauseAutoHide()
+                            }
                         }
                         seekPreview = max(0, min(duration, holdAnchor + v.translation.width / max(barWidth, 1) * duration))
                         seekDelta = seekPreview - current

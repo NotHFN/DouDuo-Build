@@ -15,6 +15,7 @@ final class DYLandscapeHUDState {
     var controlsVisible = false
     var screenLocked = false
     var lockHintVisible = false
+    var seeking = false
 
     private var hideTask: Task<Void, Never>?
     private var lockHintTask: Task<Void, Never>?
@@ -102,6 +103,7 @@ final class DYLandscapeHUDState {
         controlsVisible = false
         screenLocked = false
         lockHintVisible = false
+        seeking = false
     }
 
     private func scheduleAutoHide() {
@@ -210,7 +212,7 @@ struct DYLandscapePlayerOverlay: View {
                 .padding(.top, 10)
                 .padding(.bottom, 10)
 
-                if isVideo {
+                if isVideo && !hud.seeking {
                     centerPlayButton
                 }
                 rightRail
