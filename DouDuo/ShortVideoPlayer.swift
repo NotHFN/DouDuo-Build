@@ -743,7 +743,7 @@ struct PlayerPage: View {
             if seeking {
                 seekHUD
             }
-            if !isDouyinLandscape && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking && (!usesClassicVideoLayout || !showsVideoAboveComments) {
+            if !isDouyinLandscape && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking && (!usesClassicVideoLayout || !showsVideoAboveComments) {
                 pausedIndicator
             }
         }
@@ -752,7 +752,7 @@ struct PlayerPage: View {
                 playbackBadge(offlinePosition: offlinePosition)
                     .allowsHitTesting(false)
                 // 平时不常驻左上角：仅在刚锁定或刚切速后的 2 秒短显窗口内出现（单胶囊，不与提示条叠层），自动淡出；暂停时可在画面中央时间旁随时切换
-                if isActive, !cleanScreen, !seeking, !rateBoost, isPlaying, speedHintVisible, canControlPlayback, player != nil || vlc != nil,
+                if isActive, !seeking, !rateBoost, isPlaying, speedHintVisible, canControlPlayback, player != nil || vlc != nil,
                    lockedBoost || rateOverride != nil {
                     speedButton
                         .transition(.opacity)
@@ -1611,13 +1611,11 @@ struct PlayerPage: View {
     }
 
     @ViewBuilder private func playbackBadge(offlinePosition: Int?) -> some View {
-        if !cleanScreen {
-            if !rateBoost, !seeking, offlineBadgeVisible || voiceOver,
-               let position = offlinePosition, let offlineContext {
-                DYOfflinePlaybackIndicator(position: position, total: offlineContext.total)
-            } else if rateBoost {
-                playbackSpeedBadge
-            }
+        if rateBoost {
+            playbackSpeedBadge
+        } else if !cleanScreen, !seeking, offlineBadgeVisible || voiceOver,
+                  let position = offlinePosition, let offlineContext {
+            DYOfflinePlaybackIndicator(position: position, total: offlineContext.total)
         }
     }
 
