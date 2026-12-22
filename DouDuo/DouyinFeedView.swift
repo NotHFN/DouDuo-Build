@@ -2378,6 +2378,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 // 评论栏展开：顶栏只占视频那一块，跟着视频缩到左边。直播预览仍量这块的下沿。
                 .frame(width: topBarWidth)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(DYVideoZoomState.hidesChrome ? 0 : 1)
+                .allowsHitTesting(!DYVideoZoomState.hidesChrome)
+                .animation(.easeOut(duration: 0.18), value: DYVideoZoomState.hidesChrome)
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(key: DYTopChromeFrameKey.self, value: proxy.frame(in: .named("douduo.feed")))
@@ -3111,6 +3114,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 .ignoresSafeArea(.container, edges: capsuleOnLeft ? [.bottom, .leading] : [.bottom, .trailing])
                 .ignoresSafeArea(.keyboard)
                 .modifier(DYRailInputLock())
+                .opacity(DYVideoZoomState.hidesChrome ? 0 : 1)
+                .allowsHitTesting(!DYVideoZoomState.hidesChrome)
+                .animation(.easeOut(duration: 0.18), value: DYVideoZoomState.hidesChrome)
         }
     }
 
@@ -4944,7 +4950,7 @@ struct DYUpstreamVideoPage: View {
                                musicURL: item.musicURL.flatMap(URL.init(string:)),
                                isActive: isCurrent,
                                muted: muted,
-                               hidesIndex: isImmersed,
+                               hidesIndex: isImmersed || DYVideoZoomState.hidesChrome,
                                onDoubleTap: {
                                    onDoubleTap()
                                    heart = true
@@ -4992,9 +4998,10 @@ struct DYUpstreamVideoPage: View {
                              ? DYTikTokBar.bottom(insets.bottom)
                              : max(insets.bottom, 18) + (item.images.isEmpty ? 8 : 24))
                 }
-                // 长按加速时淡出按钮和信息，画面干净；不禁用点击区，手指按在按钮上也能继续加速。
-                .opacity(boost.boosting ? 0 : 1)
-                .animation(.easeOut(duration: 0.15), value: boost.boosting)
+                // 长按加速或双指放大时淡出按钮和信息，画面干净；长按不禁用点击区，双指放大时禁用以免误触。
+                .opacity(boost.boosting || DYVideoZoomState.hidesChrome ? 0 : 1)
+                .allowsHitTesting(!DYVideoZoomState.hidesChrome)
+                .animation(.easeOut(duration: 0.15), value: boost.boosting || DYVideoZoomState.hidesChrome)
                 .animation(.easeOut(duration: 0.2), value: hideChrome)
             } else {
                 HStack(alignment: .bottom, spacing: 12) {
@@ -5021,8 +5028,9 @@ struct DYUpstreamVideoPage: View {
                 .padding(.leading, landscapeSafeLeading)
                 .padding(.trailing, landscapeSafeTrailing)
                 .padding(.bottom, max(insets.bottom, 18) + (item.images.isEmpty ? 36 : 24))
-                .opacity(boost.boosting ? 0 : 1)
-                .animation(.easeOut(duration: 0.15), value: boost.boosting)
+                .opacity(boost.boosting || DYVideoZoomState.hidesChrome ? 0 : 1)
+                .allowsHitTesting(!DYVideoZoomState.hidesChrome)
+                .animation(.easeOut(duration: 0.15), value: boost.boosting || DYVideoZoomState.hidesChrome)
             }
         }
         .overlay {
@@ -5302,8 +5310,9 @@ struct DYUpstreamVideoPage: View {
             }
         }
         .ignoresSafeArea(.container, edges: (vSize == .compact && !DYDuoMetrics.isDuoHardware) ? [.top, .bottom] : .all)
-        .opacity(boost.boosting ? 0 : 1)
-        .animation(.easeOut(duration: 0.15), value: boost.boosting)
+        .opacity(boost.boosting || DYVideoZoomState.hidesChrome ? 0 : 1)
+        .allowsHitTesting(!DYVideoZoomState.hidesChrome)
+        .animation(.easeOut(duration: 0.15), value: boost.boosting || DYVideoZoomState.hidesChrome)
     }
 
     private func conceptStandalonePortraitDock(_ fg: Color, scale: CGFloat, edge: CGFloat) -> some View {

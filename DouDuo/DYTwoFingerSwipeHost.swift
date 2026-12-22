@@ -1,14 +1,32 @@
 import SwiftUI
 import UIKit
 
-/// 当前是否有活跃视频处于双指缩放 / 放大状态（按播放器实例 ID 登记，避免切页回收时误清）。
-/// 放大期间暂停窗口级双指滑动，让两指拖动可以平稳平移画面而不误触发切页 / 开主页。
+/// 供 SwiftUI 响应式订阅的双指放大清屏状态（仅在真正放大 > 1.02× 时隐藏周围界面控件）。
+@MainActor @Observable
+final class DYVideoZoomStore {
+    static let shared = DYVideoZoomStore()
+    fileprivate(set) var chromeHidden = false
+}
+
+/// 当前是否有活跃视频 / 图集处于双指缩放 / 放大状态（按实例 ID 登记，避免切页回收时误清）。
+/// 放大期间暂停窗口级双指滑动与右滑返回，并临时淡出周围界面控件，缩回 1× 或切页后自动恢复。
 @MainActor enum DYVideoZoomState {
     private static var owner: UUID?
+    private static var chromeOwner: UUID?
     static var isZoomed: Bool { owner != nil }
-    static func set(_ zoomed: Bool, owner id: UUID) {
+    static var hidesChrome: Bool { DYVideoZoomStore.shared.chromeHidden }
+    static func set(_ zoomed: Bool, chromeHidden: Bool? = nil, owner id: UUID) {
         if zoomed { owner = id }
         else if owner == id { owner = nil }
+
+        let hide = zoomed ? (chromeHidden ?? true) : false
+        if hide {
+            chromeOwner = id
+            if !DYVideoZoomStore.shared.chromeHidden { DYVideoZoomStore.shared.chromeHidden = true }
+        } else if chromeOwner == id {
+            chromeOwner = nil
+            if DYVideoZoomStore.shared.chromeHidden { DYVideoZoomStore.shared.chromeHidden = false }
+        }
     }
 }
 

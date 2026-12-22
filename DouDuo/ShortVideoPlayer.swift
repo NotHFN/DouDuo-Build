@@ -379,14 +379,17 @@ enum DYBoostTiming {
     func end() { control?.end() }
 }
 
-/// 根层按钮列：当前页长按加速时淡出。单独订阅 DYBoostRouter，不让整页跟着重算。
+/// 根层按钮列：当前页长按加速或双指放大时淡出。单独订阅状态，不让整页跟着重算。
 struct DDBoostFade<Content: View>: View {
     @ObservedObject private var router = DYBoostRouter.shared
     @ViewBuilder var content: () -> Content
     var body: some View {
+        let zoomHidden = DYVideoZoomState.hidesChrome
+        let hidden = router.boosting || zoomHidden
         content()
-            .opacity(router.boosting ? 0 : 1)
-            .animation(.easeOut(duration: 0.15), value: router.boosting)
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!zoomHidden)
+            .animation(.easeOut(duration: 0.15), value: hidden)
     }
 }
 
@@ -758,16 +761,16 @@ struct PlayerPage: View {
                     zoomResetButton.opacity(rateBoost ? 0 : 1)
                 }
             }
-            // Duo 上 66pt 正好在顶栏下面；其他手机的顶栏让到了安全区下沿，角标跟着往下让
-            .padding(.leading, 14)
-            .padding(.top, DYDuoMetrics.isDuoHardware ? 66 * ui : DYDuoMetrics.windowSafeTop + 56)
+            // Duo 上 66pt 正好在顶栏下面；其他手机的顶栏让到了安全区下沿，角标跟着往下让；直板机横屏避开灵动岛
+            .padding(.leading, isDouyinLandscape ? max(14, DYDuoMetrics.windowLeftInset) : 14)
+            .padding(.top, isDouyinLandscape ? 16 : (DYDuoMetrics.isDuoHardware ? 66 * ui : DYDuoMetrics.windowSafeTop + 56))
             .animation(commentReduceMotion ? nil : .easeOut(duration: 0.18), value: offlineBadgeVisible)
             .animation(commentReduceMotion ? nil : .easeOut(duration: 0.2), value: speedHintVisible)
         }
         .overlay(alignment: .bottom) {
             if isDouyinLandscape {
                 let hud = DYLandscapeHUDState.shared
-                if isActive && !hud.screenLocked && (hud.controlsVisible || !isPlaying || seeking) {
+                if isActive && !hud.screenLocked && !isZoomed && (hud.controlsVisible || !isPlaying || seeking) {
                     DDClockReader(clock: clock) { cur in
                         progressBar(cur)
                             .allowsHitTesting(!hud.screenLocked)
@@ -1546,7 +1549,7 @@ struct PlayerPage: View {
         let fitted = DYVideoFit.contentSize(container: bounds, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
         let bias = zoomVerticalBias(container: bounds, fitted: fitted)
         pinchAnchor = CGPoint(x: center.x - bounds.width / 2, y: center.y - (bounds.height / 2 + bias))
-        DYVideoZoomState.set(isActive, owner: playbackID)
+        DYVideoZoomState.set(isActive, chromeHidden: isZoomed, owner: playbackID)
     }
 
     private func changePinch(relScale: CGFloat, center: CGPoint, bounds: CGSize) {
@@ -1564,14 +1567,17 @@ struct PlayerPage: View {
                              height: a1.y - ratio * (pinchAnchor.y - pinchBaseOffset.height))
             videoOffset = clampedZoomOffset(raw, scale: nextScale, container: bounds)
         }
-        DYVideoZoomState.set(isActive && (pinchActive || nextScale > DYVideoFit.releasedScale + 0.01), owner: playbackID)
+        let magnified = nextScale > DYVideoFit.releasedScale + 0.02
+        if isDouyinLandscape && magnified { DYLandscapeHUDState.shared.hideControls() }
+        DYVideoZoomState.set(isActive && (pinchActive || nextScale > DYVideoFit.releasedScale + 0.01),
+                             chromeHidden: magnified, owner: playbackID)
     }
 
     private func endPinch(finalScale: CGFloat) {
         guard pinchActive else { return }
         pinchActive = false
         if videoScale > DYVideoFit.pinchFillAbove {
-            DYVideoZoomState.set(isActive, owner: playbackID)
+            DYVideoZoomState.set(isActive, chromeHidden: true, owner: playbackID)
             return
         }
         let startedNormal = pinchBaseScale <= DYVideoFit.releasedScale + 0.01
@@ -1593,7 +1599,9 @@ struct PlayerPage: View {
         withAnimation(.snappy(duration: 0.22)) {
             videoScale = scale
             videoOffset = offset
-            DYVideoZoomState.set(isActive && scale > DYVideoFit.releasedScale + 0.01, owner: playbackID)
+            let magnified = scale > DYVideoFit.releasedScale + 0.02
+            DYVideoZoomState.set(isActive && scale > DYVideoFit.releasedScale + 0.01,
+                                 chromeHidden: magnified, owner: playbackID)
         }
     }
 

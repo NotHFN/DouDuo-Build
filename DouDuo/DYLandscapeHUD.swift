@@ -164,7 +164,7 @@ struct DYLandscapePlayerOverlay: View {
 
     private var hud: DYLandscapeHUDState { DYLandscapeHUDState.shared }
     private var paused: Bool { DYPlaybackVisibility.shared.paused }
-    private var showingFullHUD: Bool { !hud.screenLocked && (hud.controlsVisible || (isVideo && paused)) }
+    private var showingFullHUD: Bool { !hud.screenLocked && !DYVideoZoomState.hidesChrome && (hud.controlsVisible || (isVideo && paused)) }
 
     private static let speedChoices: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
