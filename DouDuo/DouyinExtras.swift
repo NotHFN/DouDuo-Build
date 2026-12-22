@@ -1736,6 +1736,7 @@ struct DYListPlayer: View {
     /// 要返回关掉播放器后才看到
     let presentsAuthor: Bool
     @State private var authorSheet: DYAweme.Author?
+    @State private var authorCoverID = UUID()
     let offlineLibrary: Bool
     @State private var networkIsOffline = false
     @State private var failedOfflineVideos: Set<String> = []
@@ -1854,6 +1855,7 @@ struct DYListPlayer: View {
         .onDisappear {
             scrollEndTask?.cancel()
             preloader.clear()
+            if !offlineLibrary { DDPlayback.shared.endOwnedCover(authorCoverID) }
             if hardStopOnDismiss {
                 // 关掉分享视频：播放器拆掉的同时，把音频引擎和会话一并停掉，
                 // 否则无缝音频引擎还在出声（以前返回后声音继续响）
@@ -1875,14 +1877,17 @@ struct DYListPlayer: View {
         }
         .fullScreenCover(item: $web) { t in DouyinWebScreen(start: t.url) }
         .modifier(DYCollectPromptHost(owner: .list))
-        .sheet(item: $authorSheet, onDismiss: { if !offlineLibrary { DDPlayback.shared.releaseCover() } }) { a in
+        .dyHorizontalSlideCover(item: $authorSheet, onCoverChange: { active in
+            guard !offlineLibrary else { return }
+            if active { DDPlayback.shared.beginOwnedCover(authorCoverID) }
+            else { DDPlayback.shared.endOwnedCover(authorCoverID) }
+        }) { a, close in
             NavigationStack {
                 DYAuthorScreen(bridge: bridge, author: a, onWeb: { url in
                     authorSheet = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { web = DYWebTarget(url: url) }
-                })
+                    web = DYWebTarget(url: url)
+                }, onAnimatedClose: close)
             }
-            .onAppear { if !offlineLibrary { DDPlayback.shared.pauseAll(reason: .cover) } }
         }
     }
 
@@ -3628,6 +3633,8 @@ struct DYAuthorScreen: View {
     let author: DYAweme.Author
     let onWeb: (URL) -> Void
     var onClose: (() -> Void)? = nil
+    /// 由交互式横向滑出容器注入的关闭动作（不改变非分屏外观，仅把返回按钮与手势统一交给外层 1:1 容器）。
+    var onAnimatedClose: (() -> Void)? = nil
     var onWorkPresentationChange: ((Bool) -> Void)? = nil
     /// 刚刚看过的作品 ID；不传就取打开主页那一刻正在播的视频（只有它确实是这个作者的作品才会标出来）
     var focusAwemeID: String? = nil
@@ -3711,8 +3718,9 @@ struct DYAuthorScreen: View {
             }
             if let s = author.secUid, let u = URL(string: "https://www.douyin.com/user/\(s)") {
                 Button {
+                    let delay = onAnimatedClose != nil ? 0.24 : 0.35
                     close()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onWeb(u) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { onWeb(u) }
                 } label: {
                     Text("网页版")
                         .font(.caption.weight(.medium))
@@ -3746,7 +3754,7 @@ struct DYAuthorScreen: View {
         }
         .padding(.horizontal, 16)
         .background(Color.ddBackground)
-        .dyRightSwipeBack(enabled: edgeBackEnabled && player == nil && avatarPhoto == nil) { close() }
+        .dyRightSwipeBack(enabled: edgeBackEnabled && onAnimatedClose == nil && player == nil && avatarPhoto == nil) { close() }
         .dyPhotoViewer($avatarPhoto)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
@@ -3849,7 +3857,11 @@ struct DYAuthorScreen: View {
         DYLiveModel.log("DDAUTHOR recent not found id=\(id) n=\(posts.count)")
     }
 
-    private func close() { if let onClose { onClose() } else { dismiss() } }
+    private func close() {
+        if let onAnimatedClose { onAnimatedClose() }
+        else if let onClose { onClose() }
+        else { dismiss() }
+    }
     /// 经典模式右半屏博主窗格（onClose 由宿主给）左缘是分界线，不挂边缘返回
     private var edgeBackEnabled: Bool { onClose == nil }
 

@@ -53,6 +53,9 @@ final class DDPlayback {
         guard settingsCovers.remove(owner) != nil else { return }
         resumeAfterLastCover()
     }
+    /// 通用按 UUID 归属的覆盖层（如博主主页横向滑入层）：与 settingsCover 共享幂等所有权语义。
+    func beginOwnedCover(_ owner: UUID) { beginSettingsCover(owner) }
+    func endOwnedCover(_ owner: UUID) { endSettingsCover(owner) }
     @MainActor private var offlineLibraryPresentations: Set<UUID> = []
     @MainActor var offlineLibraryPresented: Bool { !offlineLibraryPresentations.isEmpty }
 

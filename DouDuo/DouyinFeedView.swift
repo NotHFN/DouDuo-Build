@@ -2264,9 +2264,13 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 顶栏「我的」按钮用的账号头像
     @State private var myUser: DYUser?
     @State private var authorTarget: DYAweme.Author?
-    /// 真正驱动作者页 sheet 的目标：从评论区同帧收起并打开作者时顺延 320ms，避开 UIKit 弹窗切换冲突
+    /// 真正驱动作者页滑入层的目标：从评论区同帧收起并打开作者时顺延 120ms，避开 UIKit 弹窗切换冲突
     @State private var presentedAuthor: DYAweme.Author?
     @State private var pendingAuthorTask: Task<Void, Never>?
+    @State private var authorCoverID = UUID()
+    @State private var authorWorkOpen = false
+    @State private var authorCoverSettled = false
+    @State private var authorSettleTask: Task<Void, Never>?
     @State private var commentsActiveFlag = false
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
@@ -2277,8 +2281,14 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 点信息时如果同一帧就把所有视频页标成 inactive，整列视频页重建 + 播放器拆停都挤在弹出前（实测 ~550ms 才开始弹）。
     /// 先弹页面、动画走完再让视频页退场；弹出时外层视频已经由 pauseAll(.cover) 暂停，不会漏声。
     @State private var messagesCovering = false
+    /// 博主主页在普通短视频播放时靠 DDPlayback.beginOwnedCover 轻量暂停/续播，不翻转 overlayOpen，
+    /// 避免进出当帧触发整列 DYFeedPager 视频页重建（~550ms 主线程掉帧）；
+    /// 仅在主页内点开作品播放器、或开启听书/处于直播态时才在入场动画 settle 后参与 overlayOpen。
+    private var authorNeedsOverlayGate: Bool {
+        authorWorkOpen || (authorCoverSettled && (DDPlayback.bgPlay || tab == .live || currentIsLiveCard))
+    }
     /// 盖在视频上的页面（我的/信息/搜索/作者）打开时，所有视频和直播都停
-    private var overlayOpen: Bool { hashtagFilterPresented || (showSearch && (!searchIsSplit || searchSession?.presentsVideo == true)) || showMine || messagesCovering || authorTarget != nil }
+    private var overlayOpen: Bool { hashtagFilterPresented || (showSearch && (!searchIsSplit || searchSession?.presentsVideo == true)) || showMine || messagesCovering || authorNeedsOverlayGate }
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     private var chromeMode: DDChromeMode { DDChromeMode(rawValue: chromeModeRaw) ?? .classic }
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
@@ -2794,23 +2804,49 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         // 沉浸模式同时藏时间 / 信号（根视图按 DDStatusBarPolicy 藏）
         .onChange(of: statusBarHidden, initial: true) { _, on in DDStatusBarPolicy.shared.immersive = on }
         .onChange(of: coverStatusHidden, initial: true) { _, on in DDStatusBarPolicy.shared.concept = on }
-        .onDisappear { pendingAuthorTask?.cancel(); pendingAuthorTask = nil; DDStatusBarPolicy.shared.immersive = false; DDStatusBarPolicy.shared.concept = false }
+        .onDisappear { cleanupAuthorOnDisappear(); DDStatusBarPolicy.shared.immersive = false; DDStatusBarPolicy.shared.concept = false }
         .fullScreenCover(isPresented: $showMine, onDismiss: { DDPlayback.shared.releaseCover() }) {
             DYMineScreen(bridge: bridge,
                          onLogin: { reloadAfterLogin() },
                          onAuthor: { a in authorTarget = a.author })
                 .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
         }
-        .sheet(item: $presentedAuthor, onDismiss: {
-            if presentedAuthor == nil { authorTarget = nil }
-        }) { a in
+        .dyHorizontalSlideCover(item: $presentedAuthor, onCoverChange: handleAuthorCoverChange) { a, close in
             NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) })
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) },
+                               onAnimatedClose: close,
+                               onWorkPresentationChange: { authorWorkOpen = $0 })
             }
-                .presentationDetents([.large])
-                .presentationBackground(Color.ddBackground)
         }
 
+    }
+
+    private func cleanupAuthorOnDisappear() {
+        pendingAuthorTask?.cancel(); pendingAuthorTask = nil
+        authorSettleTask?.cancel(); authorSettleTask = nil
+        authorWorkOpen = false
+        authorCoverSettled = false
+        DDPlayback.shared.endOwnedCover(authorCoverID)
+    }
+
+    private func handleAuthorCoverChange(_ active: Bool) {
+        authorSettleTask?.cancel()
+        authorSettleTask = nil
+        if active {
+            DDPlayback.shared.beginOwnedCover(authorCoverID)
+            if DDPlayback.bgPlay || tab == .live || currentIsLiveCard {
+                authorSettleTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    guard !Task.isCancelled, presentedAuthor != nil else { return }
+                    authorCoverSettled = true
+                }
+            }
+        } else {
+            authorWorkOpen = false
+            authorCoverSettled = false
+            if presentedAuthor == nil { authorTarget = nil }
+            DDPlayback.shared.endOwnedCover(authorCoverID)
+        }
     }
 
     /// 顶部一排：左菜单，中间 关注/推荐/直播，右边 搜索 / 我的
