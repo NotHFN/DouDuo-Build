@@ -69,16 +69,22 @@ extension View {
     }
 }
 
+private struct DYSlideSession<Item: Identifiable>: Identifiable {
+    let id = UUID()
+    let item: Item
+}
+
 private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
     let onCoverChange: (Bool) -> Void
     @ViewBuilder var content: (Item, DYSlideCloseAction) -> Panel
-    @State private var presented: Item?
-    @State private var presentedSessionID: Item.ID?
+    @State private var session: DYSlideSession<Item>?
+    @State private var dismissingSessionID: UUID?
+    @State private var queuedItem: Item?
     @State private var dismissSignal = 0
     @State private var coverActive = false
     @State private var pendingAfterDismiss: (() -> Void)?
-    @State private var afterDismissTick = 0
+    @State private var dismissFallbackTask: Task<Void, Never>?
 
     private func notifyCover(_ active: Bool) {
         guard coverActive != active else { return }
@@ -86,53 +92,97 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
         onCoverChange(active)
     }
 
-    private func setPresented(_ next: Item?, syncBinding: Bool = false) {
+    private func presentNow(_ target: Item) {
+        dismissFallbackTask?.cancel()
+        dismissFallbackTask = nil
+        dismissingSessionID = nil
+        queuedItem = nil
+        pendingAfterDismiss = nil
+        let next = DYSlideSession(item: target)
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
-            presented = next
-            presentedSessionID = next?.id
-            if syncBinding { item = next }
+            session = next
+            if item?.id != target.id { item = target }
         }
-        notifyCover(next != nil)
+        notifyCover(true)
+    }
+
+    private func beginUnmount(sessionID: UUID, syncBinding: Bool, after: (() -> Void)? = nil) {
+        guard session?.id == sessionID else { return }
+        if let after { pendingAfterDismiss = after }
+        dismissingSessionID = sessionID
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            session = nil
+            if syncBinding { item = nil }
+        }
+        notifyCover(false)
+        // 正常情况下 UIKit 会立刻回调 fullScreenCover.onDismiss；若极罕见场景漏回调，180ms 后自动解锁排队项
+        dismissFallbackTask?.cancel()
+        dismissFallbackTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard !Task.isCancelled, dismissingSessionID == sessionID else { return }
+            completeDismissCycle()
+        }
+    }
+
+    private func completeDismissCycle() {
+        dismissFallbackTask?.cancel()
+        dismissFallbackTask = nil
+        let controlled = dismissingSessionID != nil
+        dismissingSessionID = nil
+        guard session == nil else { return }
+        if let queued = queuedItem {
+            queuedItem = nil
+            presentNow(queued)
+            return
+        }
+        if !controlled {
+            if item != nil { item = nil }
+            notifyCover(false)
+        }
+        if let after = pendingAfterDismiss {
+            pendingAfterDismiss = nil
+            after()
+        }
     }
 
     func body(content base: Content) -> some View {
         base
             .onChange(of: item?.id, initial: true) { _, _ in
                 if let target = item {
-                    if presented?.id != target.id { setPresented(target) }
-                } else if presented != nil {
-                    dismissSignal += 1
+                    if dismissingSessionID != nil {
+                        // 旧弹窗正在 UIKit 异步卸载中：先排队，等真实 onDismiss 回调到达后立刻弹出，不丢立刻重进手势
+                        queuedItem = target
+                        pendingAfterDismiss = nil
+                    } else if session?.item.id != target.id {
+                        presentNow(target)
+                    }
+                } else {
+                    queuedItem = nil
+                    if session != nil {
+                        dismissSignal += 1
+                    }
                 }
             }
-            .task(id: afterDismissTick) {
-                guard let action = pendingAfterDismiss else { return }
-                pendingAfterDismiss = nil
-                action()
+            .onDisappear {
+                dismissFallbackTask?.cancel()
+                dismissFallbackTask = nil
             }
             .background {
                 Color.clear
                     .allowsHitTesting(false)
-                    .fullScreenCover(item: $presented, onDismiss: {
-                        // 仅当系统意外卸载当前会话且未切到新目标时，才清理外部状态并释放遮罩
-                        if presented == nil {
-                            if let sid = presentedSessionID, item?.id == sid { item = nil }
-                            presentedSessionID = nil
-                            notifyCover(false)
-                        }
-                    }) { target in
-                        DYHorizontalSlideBridge(contentID: target.id, dismissSignal: dismissSignal, onFinishedDismiss: { after in
-                            guard presented?.id == target.id else { return }
-                            setPresented(nil, syncBinding: true)
-                            if let after {
-                                pendingAfterDismiss = after
-                                afterDismissTick += 1
-                            }
+                    .fullScreenCover(item: $session, onDismiss: {
+                        completeDismissCycle()
+                    }) { activeSession in
+                        DYHorizontalSlideBridge(contentID: activeSession.id, dismissSignal: dismissSignal, onFinishedDismiss: { after in
+                            beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
                         }) { close in
-                            content(target, close)
+                            content(activeSession.item, close)
                         }
-                        .id(target.id)
+                        .id(activeSession.id)
                         .ignoresSafeArea()
                         .presentationBackground(.clear)
                     }
@@ -355,7 +405,7 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         let liveX = pageContainer.layer.presentation()?.affineTransform().tx ?? pageContainer.transform.tx
         let startX = min(width, max(0, currentX ?? liveX))
         let remaining = max(0, width - startX)
-        if !hasEntered || UIAccessibility.isReduceMotionEnabled || remaining <= 12 {
+        if !hasEntered || UIAccessibility.isReduceMotionEnabled || remaining <= 24 {
             finishNow()
             return
         }
@@ -365,8 +415,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         scrimView.alpha = Self.maxScrimAlpha * (1 - min(1, startX / width))
         setEdgeShadow(active: true)
 
-        let speed = max(velocity, width * 4.6)
-        let duration = min(0.20, max(0.09, Double(remaining / speed)))
+        let speed = max(velocity, width * 5.8)
+        let duration = min(0.15, max(0.06, Double(remaining / speed)))
         UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
             self.pageContainer.transform = CGAffineTransform(translationX: width, y: 0)
             self.scrimView.alpha = 0

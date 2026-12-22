@@ -2691,7 +2691,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         case .openAuthor:
             guard tab != .live, let a = (tab == .recommend ? current?.author : DYTwoFingerCurrentVideo.author) else { return }
             showComments = false
-            authorTarget = a
+            openAuthor(a)
         case .closeAuthor:
             authorTarget = nil
         case .toggleImmersive:
@@ -2737,7 +2737,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             } else if tab == .follow {
                 DYFollowFeed(bridge: bridge, insets: insets, active: tab == .follow && web == nil && !overlayOpen,
                              sharedPreloader: preloader,
-                             onAuthor: { a in authorTarget = a.author },
+                             onAuthor: { a in openAuthor(a.author) },
                              onLogin: { showAppLogin = true },
                              onToast: { showToast($0) }, onComments: { item in
                                  followCommentItem = item; showComments = true
@@ -2808,7 +2808,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         .fullScreenCover(isPresented: $showMine, onDismiss: { DDPlayback.shared.releaseCover() }) {
             DYMineScreen(bridge: bridge,
                          onLogin: { reloadAfterLogin() },
-                         onAuthor: { a in authorTarget = a.author })
+                         onAuthor: { a in openAuthor(a.author) })
                 .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
         }
         .dyHorizontalSlideCover(item: $presentedAuthor, onCoverChange: handleAuthorCoverChange) { a, close in
@@ -2819,6 +2819,14 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             }
         }
 
+    }
+
+    private func openAuthor(_ a: DYAweme.Author) {
+        if authorTarget == a, presentedAuthor == nil {
+            presentedAuthor = a
+        } else {
+            authorTarget = a
+        }
     }
 
     private func cleanupAuthorOnDisappear() {
@@ -3465,7 +3473,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                            onDoubleTap: { toggleLike(item.id, force: true) },
                            onComments: { showComments.toggle() },
                            onSearch: { openSearch() },
-                           onAuthor: { authorTarget = item.author },
+                           onAuthor: { openAuthor(item.author) },
                            onSavePosition: { resume[item.id] = $0; saveSession() },
                            preloader: preloader,
                            bridge: bridge,
@@ -5306,13 +5314,11 @@ struct DYUpstreamVideoPage: View {
         .themeShadow(.mediaLabel)
     }
 
-    /// 概念 / 概念简洁按钮列：点赞、收藏点完给一句提示（按点之前的状态说结果）
+    /// 概念 / 概念简洁按钮列：点赞、收藏图标本身已有变色/计数/震动反馈，不再弹出多余的文字 HUD
     private func likeWithHUD() {
-        DYActionHUD.show(liked ? "已取消点赞" : "已点赞", icon: liked ? "heart.slash" : "heart.fill")
         onLike()
     }
     private func collectWithHUD() {
-        DYActionHUD.show(collected ? "已取消收藏" : "已收藏", icon: collected ? "star.slash" : "star.fill")
         onCollect()
     }
 
@@ -5637,13 +5643,11 @@ struct DYClassicVideoPage: View {
         self.onChannelDragEnd = onChannelDragEnd
     }
 
-    /// 概念 / 概念简洁按钮列：点赞、收藏点完给一句提示（按点之前的状态说结果）
+    /// 概念 / 概念简洁按钮列：点赞、收藏图标本身已有变色/计数/震动反馈，不再弹出多余的文字 HUD
     private func likeWithHUD() {
-        DYActionHUD.show(liked ? "已取消点赞" : "已点赞", icon: liked ? "heart.slash" : "heart.fill")
         onLike()
     }
     private func collectWithHUD() {
-        DYActionHUD.show(collected ? "已取消收藏" : "已收藏", icon: collected ? "star.slash" : "star.fill")
         onCollect()
     }
 
@@ -7740,7 +7744,7 @@ extension DYFeedModel {
                 switch try await bridge.favorite(id, add: want) {
                 case .ok:
                     await MainActor.run {
-                        if want { DYCollectPrompt.shared.show(id, owner: .feed) } else { self.showToast("已取消收藏") }
+                        if want { DYCollectPrompt.shared.show(id, owner: .feed) }
                     }
                 case .notLoggedIn:
                     await MainActor.run {

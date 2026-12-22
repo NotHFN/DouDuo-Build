@@ -55,14 +55,11 @@ struct PlayerGestureView: UIViewRepresentable {
         let c = context.coordinator
         c.view = v
 
+        // 自定义 175ms 短双击窗口，替代 UIKit 默认 ~350ms 的 single.require(toFail: double)，
+        // 单击暂停/续播响应提速近一倍，同时保留双击点赞与连击红心无误停。
         let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleSingle(_:)))
         single.numberOfTapsRequired = 1
         single.delegate = c
-
-        let double = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleDouble(_:)))
-        double.numberOfTapsRequired = 2
-        double.delegate = c
-        single.require(toFail: double)
 
         let long = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.handleLong(_:)))
         long.minimumPressDuration = DYBoostTiming.holdSeconds
@@ -89,7 +86,6 @@ struct PlayerGestureView: UIViewRepresentable {
         c.pinch = pinch
         v.addGestureRecognizer(pinch)
         v.addGestureRecognizer(single)
-        v.addGestureRecognizer(double)
         v.addGestureRecognizer(long)
         v.addGestureRecognizer(pan)
         v.addGestureRecognizer(edge)
@@ -100,6 +96,11 @@ struct PlayerGestureView: UIViewRepresentable {
         context.coordinator.parent = self   // 刷新闭包，回调读到最新 @State
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.cancelPendingTap()
+    }
+
+    @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: PlayerGestureView
         weak var view: UIView?
@@ -114,6 +115,10 @@ struct PlayerGestureView: UIViewRepresentable {
         private var longActive = false
         private var panRightEdge = false
         private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+        private var pendingSingleTap: Task<Void, Never>?
+        private var lastTapTime: CFTimeInterval = 0
+        private var lastTapPoint: CGPoint = .zero
+        private var inDoubleTapBurst = false
         private weak var frozenScroll: UIScrollView?
         /// 捏合画面跟手的闸门：两指先得「真在捏」（间距变化够大、整体没怎么平移）才缩放画面。
         /// 双指上下左右滑时两指间距也会抖一点，不设闸画面会跟着缩一下再弹回（闪一下）。
@@ -123,21 +128,48 @@ struct PlayerGestureView: UIViewRepresentable {
         private var pinchSwipeLike = false
         init(_ p: PlayerGestureView) { parent = p }
 
+        func cancelPendingTap() {
+            pendingSingleTap?.cancel()
+            pendingSingleTap = nil
+        }
+
         @objc func handleSingle(_ g: UITapGestureRecognizer) {
             // UIKit may deliver a tap right as a recognized hold ends (< 0.12s);
             // keep a short 0.22s guard so an intentional tap-to-pause after 2× boost works immediately.
             if longActive || Date().timeIntervalSince(lastLongEnd) < 0.22 { return }
-            parent.onSingleTap()
-        }
-
-        @objc func handleDouble(_ g: UITapGestureRecognizer) {
             guard let v = view else { return }
-            parent.onDoubleTap(g.location(in: v).x, v.bounds.width)
+            let now = CACurrentMediaTime()
+            let pt = g.location(in: v)
+            let dt = now - lastTapTime
+            let dist = hypot(pt.x - lastTapPoint.x, pt.y - lastTapPoint.y)
+
+            let doubleWindow: CFTimeInterval = inDoubleTapBurst ? 0.26 : 0.185
+            let maxDistance: CGFloat = inDoubleTapBurst ? 64 : 56
+            if lastTapTime > 0, dt <= doubleWindow, dist <= maxDistance {
+                cancelPendingTap()
+                lastTapTime = now
+                lastTapPoint = pt
+                inDoubleTapBurst = true
+                parent.onDoubleTap(pt.x, v.bounds.width)
+                return
+            }
+
+            inDoubleTapBurst = false
+            lastTapTime = now
+            lastTapPoint = pt
+            cancelPendingTap()
+            pendingSingleTap = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(175)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.pendingSingleTap = nil
+                self.parent.onSingleTap()
+            }
         }
 
         @objc func handleLong(_ g: UILongPressGestureRecognizer) {
             switch g.state {
             case .began:
+                cancelPendingTap()
                 // Only a recognized hold may turn into the lock/unlock drag.
                 longActive = true
                 g.allowableMovement = .greatestFiniteMagnitude
@@ -183,6 +215,7 @@ struct PlayerGestureView: UIViewRepresentable {
         @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
             switch gesture.state {
             case .began:
+                cancelPendingTap()
                 // A second finger cancels any single-finger boost/navigation.
                 long?.isEnabled = false
                 pan?.isEnabled = false
@@ -247,6 +280,7 @@ struct PlayerGestureView: UIViewRepresentable {
             let dx = g.translation(in: v).x
             switch g.state {
             case .began:
+                cancelPendingTap()
                 parent.onEdgeChanged(0)
             case .changed:
                 parent.onEdgeChanged(max(0, dx))      // 跟手位移上报给容器，画面 1:1 右移
@@ -258,6 +292,7 @@ struct PlayerGestureView: UIViewRepresentable {
 
         @objc func handlePan(_ g: UIPanGestureRecognizer) {
             guard let v = view else { return }
+            if g.state == .began { cancelPendingTap() }
             if parent.onHorizontalDrag != nil || parent.onHorizontalDragEnd != nil {
                 let dx = g.translation(in: v).x
                 let width = max(v.bounds.width, 1)

@@ -2073,7 +2073,7 @@ struct DYListPlayer: View {
         Task {
             let r = try? await bridge.favorite(id, add: want)
             if case .ok = r {
-                if want { DYCollectPrompt.shared.show(id, owner: .list) } else { show("已取消收藏") }
+                if want { DYCollectPrompt.shared.show(id, owner: .list) }
                 return
             }
             if want { playback.collected.remove(id) } else { playback.collected.insert(id) }
@@ -4325,7 +4325,7 @@ struct DYFollowFeed: View {
         Task {
             let r = try? await bridge.favorite(id, add: want)
             if case .ok = r {
-                if want { DYCollectPrompt.shared.show(id, owner: .feed) } else { onToast("已取消收藏") }
+                if want { DYCollectPrompt.shared.show(id, owner: .feed) }
                 return
             }
             if want { collected.remove(id) } else { collected.insert(id) }
