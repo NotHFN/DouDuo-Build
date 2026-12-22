@@ -4871,7 +4871,7 @@ struct DYUpstreamVideoPage: View {
     /// 长按加速时右侧按钮/作者区淡出；这些控件按住也能触发加速（见 DYHoldBoost）。
     @StateObject private var boost = DYBoostControl()
     private var immersive: DYImmersiveState { DYImmersiveState.shared }
-    private var immersed: Bool { immersive.on && onBack == nil }
+    private var immersed: Bool { immersive.on }
     /// 沉浸只在播放时藏界面：暂停后侧栏 / 信息都回来，「更多」位仍是退出沉浸。
     /// 播放器自身的干净画面（duoCleanScreen）仍按 immersed，切暂停不重绑画中画音频。
     private var chromeHidden: Bool { immersed && !DYPlaybackVisibility.shared.paused }
@@ -4895,6 +4895,9 @@ struct DYUpstreamVideoPage: View {
 
     var body: some View {
         let fg = theme.media.onMedia.color(for: scheme)
+        // 显式在 body 顶层订阅全局沉浸与暂停态，避免 TikTok 概念版等分支仅在逃逸闭包里读取导致切沉浸漏刷
+        let isImmersed = immersed
+        let hideChrome = chromeHidden
         ZStack(alignment: .bottomLeading) {
             if item.images.isEmpty,
                let source = usesOfflineFile ? offlinePlayback?.localURL() : item.play.flatMap(URL.init(string:)) {
@@ -4941,6 +4944,7 @@ struct DYUpstreamVideoPage: View {
                                musicURL: item.musicURL.flatMap(URL.init(string:)),
                                isActive: isCurrent,
                                muted: muted,
+                               hidesIndex: isImmersed,
                                onDoubleTap: {
                                    onDoubleTap()
                                    heart = true
@@ -4983,14 +4987,15 @@ struct DYUpstreamVideoPage: View {
                     // 胶囊靠左：让位改到左边（TikTok 概念版只有导航胶囊一根）
                     .padding(.leading, chromeMode.bottomActions && capsuleOnLeft
                                  ? DYConceptMetrics.trailingReserve - chromeSidePadding : 0)
-                    // 简洁/极简默认没有底部进度条；开启「左滑进博主主页」时底部有 2pt 极细进度条，略抬文案留出清晰间距
+                    // 简洁/极简/概念模式平时不画底部进度条，文案与底栏保持紧凑原位；隐形底缘拖动区藏在最底部安全区
                     .padding(.bottom, chromeMode.bottomActions
-                             ? DYTikTokBar.bottom(insets.bottom) + (swipeLeftProfile && item.images.isEmpty ? 14 : 0)
-                             : max(insets.bottom, 18) + (item.images.isEmpty ? (swipeLeftProfile ? 18 : 8) : 24))
+                             ? DYTikTokBar.bottom(insets.bottom)
+                             : max(insets.bottom, 18) + (item.images.isEmpty ? 8 : 24))
                 }
                 // 长按加速时淡出按钮和信息，画面干净；不禁用点击区，手指按在按钮上也能继续加速。
                 .opacity(boost.boosting ? 0 : 1)
                 .animation(.easeOut(duration: 0.15), value: boost.boosting)
+                .animation(.easeOut(duration: 0.2), value: hideChrome)
             } else {
                 HStack(alignment: .bottom, spacing: 12) {
                     // 胶囊靠左：互动按钮列换到左边，文案跟着右移
@@ -5305,33 +5310,41 @@ struct DYUpstreamVideoPage: View {
         let slotCount = onBack == nil ? 1 : 2
         let align: Alignment = capsuleOnLeft ? .bottomLeading : .bottomTrailing
         let unitAnchor: UnitPoint = capsuleOnLeft ? .bottomLeading : .bottomTrailing
-        return VStack(spacing: 0) {
-            if let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 19, weight: .semibold, design: .rounded))
-                        .foregroundStyle(standaloneNavGlyph)
-                        .shadow(color: Color.black.opacity(standaloneNavGlyphShadow ? 0.5 : 0), radius: 1.5, y: 0.5)
-                        .frame(width: DYConceptMetrics.width, height: DYConceptMetrics.navItemHeight)
-                        .contentShape(Rectangle())
+        return Group {
+            if immersed {
+                DYImmersiveExitButton(tint: fg) {
+                    withAnimation(.easeOut(duration: 0.2)) { immersive.on = false }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回上一层")
-                .accessibilityIdentifier(backIdentifier)
+            } else {
+                VStack(spacing: 0) {
+                    if let onBack {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                                .foregroundStyle(standaloneNavGlyph)
+                                .shadow(color: Color.black.opacity(standaloneNavGlyphShadow ? 0.5 : 0), radius: 1.5, y: 0.5)
+                                .frame(width: DYConceptMetrics.width, height: DYConceptMetrics.navItemHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("返回上一层")
+                        .accessibilityIdentifier(backIdentifier)
+                    }
+                    moreMenu(fg, conceptCell: true)
+                }
+                .padding(.vertical, DYConceptMetrics.navPadding)
+                .frame(width: DYConceptMetrics.width)
+                .modifier(DYNavTintGlass())
+                .environment(\.colorScheme, .dark)
+                .overlay {
+                    if isCurrent && !usesOfflineFile { DYConceptProgressRing().padding(-DYConceptProgressRing.outset) }
+                }
+                .scaleEffect(scale, anchor: unitAnchor)
+                .frame(width: DYConceptMetrics.width * scale,
+                       height: DYConceptMetrics.navHeight(items: slotCount) * scale,
+                       alignment: align)
             }
-            moreMenu(fg, conceptCell: true)
         }
-        .padding(.vertical, DYConceptMetrics.navPadding)
-        .frame(width: DYConceptMetrics.width)
-        .modifier(DYNavTintGlass())
-        .environment(\.colorScheme, .dark)
-        .overlay {
-            if isCurrent && !usesOfflineFile { DYConceptProgressRing().padding(-DYConceptProgressRing.outset) }
-        }
-        .scaleEffect(scale, anchor: unitAnchor)
-        .frame(width: DYConceptMetrics.width * scale,
-               height: DYConceptMetrics.navHeight(items: slotCount) * scale,
-               alignment: align)
         .padding(capsuleOnLeft ? .leading : .trailing, edge)
         .padding(.bottom, DYConceptMetrics.bottom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: align)
@@ -5427,7 +5440,7 @@ struct DYUpstreamVideoPage: View {
 
     private func actions(_ fg: Color) -> some View {
         VStack(spacing: theme.media.actionGroupSpacing) {
-            if let onBack { backButton(fg, onBack) }
+            if let onBack, !chromeHidden { backButton(fg, onBack) }
             DYRailCapsule(slots: railSlots(fg), blocksTap: { boost.blocksTap }, boost: boost)
                 .opacity(chromeHidden ? 0 : 1)
                 .allowsHitTesting(!chromeHidden)
@@ -5602,11 +5615,9 @@ struct DYUpstreamVideoPage: View {
         if bridge != nil {
             out.append(DYConceptMoreItem(id: "douyin.watchlater.add", title: "稍后再看", icon: "clock") { addWatchLater() })
         }
-        if onBack == nil {
-            out.append(DYConceptMoreItem(id: "douyin.immersive", title: "沉浸", icon: "arrow.up.left.and.arrow.down.right") {
-                withAnimation(.easeOut(duration: 0.2)) { immersive.on = true }
-            })
-        }
+        out.append(DYConceptMoreItem(id: "douyin.immersive", title: "沉浸", icon: "arrow.up.left.and.arrow.down.right") {
+            withAnimation(.easeOut(duration: 0.2)) { immersive.on = true }
+        })
         if item.images.isEmpty, bridge != nil {
             out.append(DYConceptMoreItem(id: "douyin.danmaku.open", title: "发弹幕", icon: "text.bubble") {
                 dm.showInput = true

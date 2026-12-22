@@ -495,6 +495,11 @@ struct PlayerPage: View {
     private var progressOnRail: Bool {
         isRailChrome && !swipeLeftProfile
     }
+    /// 概念 / 简洁 / 极简开启「左滑进博主主页」时：非沉浸态平时完全隐藏底部进度条，不遮挡画面也不抬高文案；
+    /// 手指在屏幕最底缘左右拖时才临时浮现进度条与缩略图预览，松手立刻收起。
+    private var ghostBottomProgress: Bool {
+        isRailChrome && swipeLeftProfile && !cleanScreen
+    }
     /// 上一次刷新「正在播放」信息的位置（约每秒一次）
     @State private var lastNowPlaying = -10.0
     /// 静音（右下角按钮，全局记住）
@@ -779,14 +784,16 @@ struct PlayerPage: View {
                 // 沉浸模式平时不画进度条；横滑快进期间临时显示一条只读进度，松手即收
                 DDClockReader(clock: clock) { cur in
                 progressBar(cur)
+                    .opacity(ghostBottomProgress && !seeking ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: seeking)
                     .allowsHitTesting(!cleanScreen)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("视频进度")
                     .accessibilityValue("\(Int(cur.isFinite ? cur : 0)) / \(Int(duration.isFinite ? duration : 0)) 秒")
                     .accessibilityIdentifier("douyin.progress")
                     .padding(chromeInsets)
-                    .padding(.bottom, (isRailChrome && swipeLeftProfile && !cleanScreen)
-                             ? max(8, bottomInset - 18)
+                    .padding(.bottom, ghostBottomProgress
+                             ? max(4, bottomInset - 26)
                              : DYDuoMetrics.mediaBottomPadding(bottomInset))
                 }
             }
@@ -1673,13 +1680,17 @@ struct PlayerPage: View {
             .frame(height: 16 * ui)
             .padding(.leading, barLeading)
             .padding(.trailing, barTrailing)
-            // 拖动区：进度条往上多 20pt 好按，不往下占空白
-            .padding(.top, isDouyinLandscape ? 4 : 20 * ui)
+            // 拖动区：进度条往上多 20pt 好按，不往下占空白；隐形底缘区收紧到 10pt，不与底栏按钮和文案争抢点击
+            .padding(.top, isDouyinLandscape ? 4 : (ghostBottomProgress ? 10 * ui : 20 * ui))
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
+            .gesture(DragGesture(minimumDistance: ghostBottomProgress ? 8 : 0)
                     .onChanged { v in
                         guard duration > 0 else { return }
                         if !seeking {
+                            if ghostBottomProgress,
+                               abs(v.translation.width) <= abs(v.translation.height) * 1.2 {
+                                return
+                            }
                             holdAnchor = current
                             seeking = true
                             if isDouyinLandscape {
