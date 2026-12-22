@@ -620,6 +620,8 @@ struct PlayerPage: View {
     /// 评论打开且外屏要把横屏视频移到评论上方：四种界面都一样
     private var showsVideoAboveComments: Bool { isActive && commentVideoFrame != nil }
 
+    /// 直板机横屏全屏模式（走官方抖音式默认沉浸 + 单击唤出控制层）
+    private var isDouyinLandscape: Bool { vSize == .compact && !DYDuoMetrics.isDuoHardware }
     /// 横屏紧凑高度（直板机横屏 / 外屏横放）默认完整显示，避免 16:9 视频被 19.5:9 屏幕裁掉上下 ~18% 画面。
     private var effectiveFillWidth: Bool { vSize == .compact ? landscapeFill : fillWidth }
     private var fillsVideoPlane: Bool { effectiveFillWidth && !showsVideoAboveComments }
@@ -733,7 +735,7 @@ struct PlayerPage: View {
             if seeking {
                 seekHUD
             }
-            if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking && (!usesClassicVideoLayout || !showsVideoAboveComments) {
+            if !isDouyinLandscape && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking && (!usesClassicVideoLayout || !showsVideoAboveComments) {
                 pausedIndicator
             }
         }
@@ -758,8 +760,23 @@ struct PlayerPage: View {
             .animation(commentReduceMotion ? nil : .easeOut(duration: 0.2), value: speedHintVisible)
         }
         .overlay(alignment: .bottom) {
-            // 沉浸模式平时不画进度条；横滑快进期间临时显示一条只读进度，松手即收
-            if isActive && (!cleanScreen && !progressOnRail || cleanScreen && seeking) {
+            if isDouyinLandscape {
+                let hud = DYLandscapeHUDState.shared
+                if isActive && ((!hud.screenLocked && (hud.controlsVisible || !isPlaying)) || seeking) {
+                    DDClockReader(clock: clock) { cur in
+                        progressBar(cur)
+                            .allowsHitTesting(!hud.screenLocked)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("视频进度")
+                            .accessibilityValue("\(Int(cur.isFinite ? cur : 0)) / \(Int(duration.isFinite ? duration : 0)) 秒")
+                            .accessibilityIdentifier("douyin.progress")
+                            .padding(chromeInsets)
+                            .padding(.bottom, 48)
+                    }
+                    .transition(.opacity)
+                }
+            } else if isActive && (!cleanScreen && !progressOnRail || cleanScreen && seeking) {
+                // 沉浸模式平时不画进度条；横滑快进期间临时显示一条只读进度，松手即收
                 DDClockReader(clock: clock) { cur in
                 progressBar(cur)
                     .allowsHitTesting(!cleanScreen)
@@ -1284,7 +1301,13 @@ struct PlayerPage: View {
 
     private var gestures: some View {
         PlayerGestureView(
-            onSingleTap: { togglePlay() },
+            onSingleTap: {
+                if isDouyinLandscape {
+                    DYLandscapeHUDState.shared.handleScreenTap(paused: !isPlaying)
+                } else {
+                    togglePlay()
+                }
+            },
             onDoubleTap: { _, _ in
                 if isZoomed {
                     withAnimation(.snappy(duration: 0.22)) { resetZoom() }
@@ -1465,6 +1488,13 @@ struct PlayerPage: View {
             .modifier(DDClipIf(on: isZoomed))
             .onChange(of: showsVideoAboveComments) { _, lifted in if lifted { resetZoom() } }
             .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
+            .onReceive(NotificationCenter.default.publisher(for: .dyTogglePlay)) { note in
+                guard isActive, let targetID = note.userInfo?["id"] as? String, targetID == id else { return }
+                togglePlay()
+            }
+            .onChange(of: vSize) { _, next in
+                if next != .compact { DYLandscapeHUDState.shared.reset() }
+            }
     }
 
     private func resetZoom() {
@@ -1597,38 +1627,59 @@ struct PlayerPage: View {
         let pos = seeking ? seekPreview : cur
         let frac = duration > 0 ? max(0, min(1, pos / duration)) : 0
         // 不显示时间（拖动时预览气泡里有），只留细进度条
-            let barLeading: CGFloat = (vSize == .compact && !DYDuoMetrics.isDuoHardware)
-                ? max(16 * ui, DYDuoMetrics.windowLeftInset) : 16 * ui
-            let barTrailing: CGFloat = (vSize == .compact && !DYDuoMetrics.isDuoHardware)
-                ? max(16 * ui, DYDuoMetrics.windowRightInset) : 16 * ui
-            return VStack(spacing: 0) {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        // 平时半透明不挡画面，只有进度条拖动时才变实
-                        Capsule().fill(.white.opacity(seeking ? 0.28 : 0.12)).frame(height: (seeking ? 6 : 2) * ui)
-                        Capsule().fill(.white.opacity(seeking ? 1 : 0.4)).frame(width: g.size.width * frac, height: (seeking ? 6 : 2) * ui)
-                        Circle().fill(.white.opacity(seeking ? 1 : 0.45)).frame(width: (seeking ? 15 : 6) * ui, height: (seeking ? 15 : 6) * ui)
-                            .offset(x: max(0, g.size.width * frac - (seeking ? 7.5 : 3) * ui))
-                    }
-                    .frame(maxHeight: .infinity)
-                    .onAppear { barWidth = g.size.width }
-                    .onChange(of: g.size.width) { _, w in barWidth = w }
+        let barLeading: CGFloat = isDouyinLandscape
+            ? max(16 * ui, DYDuoMetrics.windowLeftInset) : 16 * ui
+        let barTrailing: CGFloat = isDouyinLandscape
+            ? max(16 * ui, DYDuoMetrics.windowRightInset) : 16 * ui
+        return VStack(alignment: .leading, spacing: isDouyinLandscape ? 6 : 0) {
+            if isDouyinLandscape, duration.isFinite, duration > 0 {
+                Text("\(fmt(pos)) / \(fmt(duration))")
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.92))
+                    .themeShadow(.mediaLabel)
+                    .padding(.leading, barLeading)
+                    .allowsHitTesting(false)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    // 平时半透明不挡画面，只有进度条拖动时才变实
+                    Capsule().fill(.white.opacity(seeking ? 0.28 : (isDouyinLandscape ? 0.28 : 0.12)))
+                        .frame(height: (seeking ? 6 : (isDouyinLandscape ? 3 : 2)) * ui)
+                    Capsule().fill(.white.opacity(seeking ? 1 : (isDouyinLandscape ? 0.92 : 0.4)))
+                        .frame(width: g.size.width * frac, height: (seeking ? 6 : (isDouyinLandscape ? 3 : 2)) * ui)
+                    Circle().fill(.white.opacity(seeking ? 1 : (isDouyinLandscape ? 0.98 : 0.45)))
+                        .frame(width: (seeking ? 15 : (isDouyinLandscape ? 11 : 6)) * ui,
+                               height: (seeking ? 15 : (isDouyinLandscape ? 11 : 6)) * ui)
+                        .offset(x: max(0, g.size.width * frac - (seeking ? 7.5 : (isDouyinLandscape ? 5.5 : 3)) * ui))
                 }
-                .frame(height: 16 * ui)
-                .padding(.leading, barLeading)
-                .padding(.trailing, barTrailing)
+                .frame(maxHeight: .infinity)
+                .onAppear { barWidth = g.size.width }
+                .onChange(of: g.size.width) { _, w in barWidth = w }
+            }
+            .frame(height: 16 * ui)
+            .padding(.leading, barLeading)
+            .padding(.trailing, barTrailing)
             // 拖动区：进度条往上多 20pt 好按，不往下占空白
-            .padding(.top, 20 * ui)
+            .padding(.top, isDouyinLandscape ? 4 : 20 * ui)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { v in
                         guard duration > 0 else { return }
-                        if !seeking { holdAnchor = current; seeking = true }
+                        if !seeking {
+                            holdAnchor = current
+                            seeking = true
+                            if isDouyinLandscape { DYLandscapeHUDState.shared.pauseAutoHide() }
+                        }
                         seekPreview = max(0, min(duration, holdAnchor + v.translation.width / max(barWidth, 1) * duration))
                         seekDelta = seekPreview - current
                         requestPreview(seekPreview)
                     }
-                    .onEnded { _ in if seeking { finishSeek() } })
+                    .onEnded { _ in
+                        if seeking {
+                            finishSeek()
+                            if isDouyinLandscape { DYLandscapeHUDState.shared.bumpAutoHide(paused: !isPlaying) }
+                        }
+                    })
         }
     }
 

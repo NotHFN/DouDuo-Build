@@ -108,6 +108,18 @@ enum DYOrientationLock: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 横屏全屏点击返回：若当前锁了横屏则解锁并回竖屏；若为自动方向则单次请求回竖屏（不永久锁死）。
+    @MainActor static func exitLandscapeToPortrait() {
+        if current == .landscape {
+            set(.auto)
+            return
+        }
+        guard DYLiveOrientation.lock == nil, let scene = DYLiveOrientation.keyScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+            DYLiveModel.log("DDORIENT exit-landscape fail \(error.localizedDescription)")
+        }
+    }
+
     /// 刷新 fullScreenCover（如从博主主页打开的 DYListPlayer）最顶层 VC 的方向支持
     @MainActor private static func topPresented(in scene: UIWindowScene) -> UIViewController? {
         guard let root = scene.keyWindow?.rootViewController else { return nil }

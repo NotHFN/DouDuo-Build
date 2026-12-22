@@ -3043,6 +3043,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
             .animation(.easeOut(duration: 0.2), value: layout)
+            // 直板机横屏由官方抖音式 DYLandscapePlayerOverlay 接管，默认全屏沉浸不显示竖屏右侧胶囊
+            .opacity(straightLandscape ? 0 : 1)
+            .allowsHitTesting(!straightLandscape)
         }
         // 挪动量要在忽略安全区之前加：加在外面会叠上系统那一列的宽度，挪过头
         .modifier(DYStatusColumnAlign(enabled: alignsConceptToStatusColumn, tag: "rail"))
@@ -3090,6 +3093,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
             .ignoresSafeArea(.container, edges: straightLandscape ? .bottom : (capsuleOnLeft ? [.bottom, .leading] : [.bottom, .trailing]))
+            // 直板机横屏由官方抖音式 DYLandscapePlayerOverlay 接管，默认沉浸、单击屏幕唤出全部控制项
+            .opacity(straightLandscape ? 0 : 1)
+            .allowsHitTesting(!straightLandscape)
         } else if #available(iOS 27.1, *) {
             DYConceptNavCapsule(channel: tab, mineSelected: false, messagesSelected: false,
                                 unread: noticeUnread, immersive: DYImmersiveState.shared.on && tab != .live,
@@ -4793,6 +4799,8 @@ struct DYUpstreamVideoPage: View {
         return vSize == .compact ? 8 : 56
     }
     private var chromeSidePadding: CGFloat { 12 }
+    /// 直板机横屏全屏模式：默认纯画面沉浸，单击唤出官方抖音风格控制层
+    private var isDouyinLandscape: Bool { vSize == .compact && !DYDuoMetrics.isDuoHardware }
     /// 直板机横屏时左右贴边避开灵动岛与圆角安全区，竖屏和 Duo 保持原样
     private var landscapeSafeLeading: CGFloat {
         guard vSize == .compact, !DYDuoMetrics.isDuoHardware else { return chromeSidePadding }
@@ -4952,6 +4960,10 @@ struct DYUpstreamVideoPage: View {
 
             if commentsOpen {
                 // 评论打开：视频上的按钮 / 信息全部收起，评论在最顶层
+            } else if isDouyinLandscape {
+                if isCurrent, !dm.showInput, !boost.boosting {
+                    landscapePlayerOverlay
+                }
             } else if chromeMode.usesRail {
                 // 简洁 / 极简：整组按钮跟着系统侧栏边缘走
                 DYAdaptiveActionRail { edge in
@@ -5009,11 +5021,14 @@ struct DYUpstreamVideoPage: View {
             }
         }
         .overlay {
-            if conceptStandalone, !commentsOpen { conceptStandaloneRail(fg) }
+            if conceptStandalone, !commentsOpen, !isDouyinLandscape { conceptStandaloneRail(fg) }
         }
         .overlay(alignment: .bottom) {
-            if dm.showInput, rootRailTab == nil || onBack != nil {
-                DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku).padding(.bottom, max(insets.bottom, 12) + 6)
+            if dm.showInput, rootRailTab == nil || onBack != nil || isDouyinLandscape {
+                DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku)
+                    .padding(.leading, isDouyinLandscape ? landscapeSafeLeading : 0)
+                    .padding(.trailing, isDouyinLandscape ? landscapeSafeTrailing : 0)
+                    .padding(.bottom, max(insets.bottom, 12) + 6)
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: liked) { old, new in !old && new }
@@ -5026,8 +5041,14 @@ struct DYUpstreamVideoPage: View {
         .preference(key: DYTouchpadActionsKey.self, value: isCurrent && onBack == nil ? DYTouchpadActions(id: item.id, view: AnyView(actions(fg))) : nil)
         .animation(.snappy, value: heart)
         .onChange(of: isCurrent) { _, c in
-            if !c { dm.showInput = false; showForwardBubble = false }
+            if !c {
+                dm.showInput = false; showForwardBubble = false
+                if isDouyinLandscape { DYLandscapeHUDState.shared.reset() }
+            }
             if c, onBack == nil { DYBoostRouter.shared.adopt(boost) }
+        }
+        .onChange(of: commentsOpen) { _, open in
+            if open, isDouyinLandscape { DYLandscapeHUDState.shared.hideControls() }
         }
         .onAppear { if isCurrent, onBack == nil { DYBoostRouter.shared.adopt(boost) } }
         // 弹幕：轮到这条时才拉（一次拉整条视频的）——共用 DYDanmakuModel
@@ -5043,9 +5064,37 @@ struct DYUpstreamVideoPage: View {
     }
 
     private var composerEntry: [DYFeedComposerEntry] {
-        guard isCurrent, dm.showInput, onBack == nil, let rootRailTab else { return [] }
+        guard isCurrent, dm.showInput, onBack == nil, !isDouyinLandscape, let rootRailTab else { return [] }
         return [DYFeedComposerEntry(id: item.id, tab: rootRailTab,
                                    content: AnyView(DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku).padding(.bottom, 8)))]
+    }
+
+    private var landscapePlayerOverlay: some View {
+        let followed = followedOverride ?? ((item.author.follow ?? 0) > 0)
+        return DYLandscapePlayerOverlay(
+            item: item,
+            isCurrent: isCurrent,
+            liked: liked,
+            collected: collected,
+            followed: followed,
+            isVideo: item.images.isEmpty,
+            showsDanmakuEntry: showsDanmakuEntry,
+            safeLeading: landscapeSafeLeading,
+            safeTrailing: landscapeSafeTrailing,
+            onExitLandscape: { DYOrientationLock.exitLandscapeToPortrait() },
+            onAuthor: { if !boost.blocksTap { onAuthor() } },
+            onLike: { onLike() },
+            onComments: { onComments() },
+            onCollect: { onCollect() },
+            onShare: { DYForwardBubblePresentation.set($showForwardBubble, !showForwardBubble) },
+            onShareFrame: { shareAnchor = $0 },
+            onOpenDanmaku: {
+                dm.showInput = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { danmakuFocused = true }
+            },
+            onDislike: onDislike,
+            onOpenSettings: offlinePlayback?.inLibrary == true ? nil : openSettings
+        )
     }
 
     private func railEntry(_ fg: Color) -> [DYFeedRailEntry] {
