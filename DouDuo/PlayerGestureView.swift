@@ -113,6 +113,7 @@ struct PlayerGestureView: UIViewRepresentable {
         private var lastLongEnd = Date.distantPast
         private var longActive = false
         private var panRightEdge = false
+        private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
         private weak var frozenScroll: UIScrollView?
         /// 捏合画面跟手的闸门：两指先得「真在捏」（间距变化够大、整体没怎么平移）才缩放画面。
         /// 双指上下左右滑时两指间距也会抖一点，不设闸画面会跟着缩一下再弹回（闪一下）。
@@ -289,6 +290,7 @@ struct PlayerGestureView: UIViewRepresentable {
                 panRightEdge = parent.onRightEdgeSwipeLeft != nil
                     && !parent.isZoomed
                     && (parent.fullScreenSwipeLeftOpensAuthor || edgeHit)
+                if panRightEdge { lightHaptic.prepare() }
             }
             if panRightEdge {
                 if g.state == .ended {
@@ -304,7 +306,7 @@ struct PlayerGestureView: UIViewRepresentable {
                                                                  predicted: CGSize(width: -predicted.width, height: predicted.height))
                     }
                     if triggered {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        lightHaptic.impactOccurred()
                         parent.onRightEdgeSwipeLeft?()
                     }
                 }

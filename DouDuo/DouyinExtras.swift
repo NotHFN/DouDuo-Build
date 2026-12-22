@@ -3634,7 +3634,7 @@ struct DYAuthorScreen: View {
     let onWeb: (URL) -> Void
     var onClose: (() -> Void)? = nil
     /// 由交互式横向滑出容器注入的关闭动作（不改变非分屏外观，仅把返回按钮与手势统一交给外层 1:1 容器）。
-    var onAnimatedClose: (() -> Void)? = nil
+    var onAnimatedClose: DYSlideCloseAction? = nil
     var onWorkPresentationChange: ((Bool) -> Void)? = nil
     /// 刚刚看过的作品 ID；不传就取打开主页那一刻正在播的视频（只有它确实是这个作者的作品才会标出来）
     var focusAwemeID: String? = nil
@@ -3718,9 +3718,12 @@ struct DYAuthorScreen: View {
             }
             if let s = author.secUid, let u = URL(string: "https://www.douyin.com/user/\(s)") {
                 Button {
-                    let delay = onAnimatedClose != nil ? 0.24 : 0.35
-                    close()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { onWeb(u) }
+                    if let onAnimatedClose {
+                        onAnimatedClose { onWeb(u) }
+                    } else {
+                        close()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onWeb(u) }
+                    }
                 } label: {
                     Text("网页版")
                         .font(.caption.weight(.medium))
@@ -3838,15 +3841,19 @@ struct DYAuthorScreen: View {
         selfSec = try? await bridge.selfSecUid()
     }
 
-    /// 同抖音：刚刚看过的作品不在第一页时继续往下翻，直到翻到它（先核实它确实是这个作者的，别白翻）
+    /// 同抖音：刚刚看过的作品不在第一页时继续往下翻，默认最多自动查到第 3 页，避免作品很多时后台连续拉几十页。
     private func locateRecent(_ sec: String) async {
         let candidate = focusAwemeID ?? (DDNowPlaying.id.isEmpty ? nil : DDNowPlaying.id)
         guard let id = candidate, !id.isEmpty else { return }
         if posts.contains(where: { $0.id == id }) { recentID = id; DYLiveModel.log("DDAUTHOR recent found page=1 id=\(id)"); return }
-        guard hasMore, let item = try? await bridge.awemeDetail(id), item.author.secUid == sec else { return }
-        for page in 2...30 {
+        guard hasMore, !Task.isCancelled, let item = try? await bridge.awemeDetail(id), item.author.secUid == sec else { return }
+        for page in 2...3 {
             guard hasMore, !Task.isCancelled else { break }
-            while loading { try? await Task.sleep(for: .milliseconds(120)) }
+            while loading {
+                guard !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
             _ = await loadPosts()
             if posts.contains(where: { $0.id == id }) {
                 recentID = id

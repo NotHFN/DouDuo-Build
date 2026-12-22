@@ -36,6 +36,14 @@ extension EnvironmentValues {
     @Entry var dyRightEdgeOpensAuthor = true
 }
 
+/// 交互式横向滑出容器注入的关闭动作：可直接调用 `close()`，也可传入卸载完成回调 `close { ... }`，
+/// 避免依赖固定延时去猜测弹窗何时卸载完成。
+struct DYSlideCloseAction {
+    private let run: ((() -> Void)?) -> Void
+    init(_ run: @escaping ((() -> Void)?) -> Void) { self.run = run }
+    func callAsFunction(afterDismiss: (() -> Void)? = nil) { run(afterDismiss) }
+}
+
 extension View {
     /// 左缘右滑返回上一层（`enabled = false` 时不挂感应带，不占左缘）。
     func dyEdgeBack(enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
@@ -55,7 +63,7 @@ extension View {
     func dyHorizontalSlideCover<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
         onCoverChange: @escaping (Bool) -> Void = { _ in },
-        @ViewBuilder content: @escaping (Item, @escaping () -> Void) -> Content
+        @ViewBuilder content: @escaping (Item, DYSlideCloseAction) -> Content
     ) -> some View {
         modifier(DYHorizontalSlidePresenter(item: item, onCoverChange: onCoverChange, content: content))
     }
@@ -64,10 +72,13 @@ extension View {
 private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
     let onCoverChange: (Bool) -> Void
-    @ViewBuilder var content: (Item, @escaping () -> Void) -> Panel
+    @ViewBuilder var content: (Item, DYSlideCloseAction) -> Panel
     @State private var presented: Item?
+    @State private var presentedSessionID: Item.ID?
     @State private var dismissSignal = 0
     @State private var coverActive = false
+    @State private var pendingAfterDismiss: (() -> Void)?
+    @State private var afterDismissTick = 0
 
     private func notifyCover(_ active: Bool) {
         guard coverActive != active else { return }
@@ -80,6 +91,7 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
         tx.disablesAnimations = true
         withTransaction(tx) {
             presented = next
+            presentedSessionID = next?.id
             if syncBinding { item = next }
         }
         notifyCover(next != nil)
@@ -94,16 +106,29 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
                     dismissSignal += 1
                 }
             }
+            .task(id: afterDismissTick) {
+                guard let action = pendingAfterDismiss else { return }
+                pendingAfterDismiss = nil
+                action()
+            }
             .background {
                 Color.clear
                     .allowsHitTesting(false)
                     .fullScreenCover(item: $presented, onDismiss: {
-                        if item != nil { item = nil }
-                        notifyCover(false)
+                        // 仅当系统意外卸载当前会话且未切到新目标时，才清理外部状态并释放遮罩
+                        if presented == nil {
+                            if let sid = presentedSessionID, item?.id == sid { item = nil }
+                            presentedSessionID = nil
+                            notifyCover(false)
+                        }
                     }) { target in
-                        DYHorizontalSlideBridge(dismissSignal: dismissSignal, onFinishedDismiss: {
+                        DYHorizontalSlideBridge(contentID: target.id, dismissSignal: dismissSignal, onFinishedDismiss: { after in
                             guard presented?.id == target.id else { return }
                             setPresented(nil, syncBinding: true)
+                            if let after {
+                                pendingAfterDismiss = after
+                                afterDismissTick += 1
+                            }
                         }) { close in
                             content(target, close)
                         }
@@ -116,37 +141,56 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
     }
 }
 
-private struct DYHorizontalSlideBridge<Panel: View>: UIViewControllerRepresentable {
+private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIViewControllerRepresentable {
+    let contentID: ContentID
     let dismissSignal: Int
-    let onFinishedDismiss: () -> Void
-    let content: (@escaping () -> Void) -> Panel
+    let onFinishedDismiss: ((() -> Void)?) -> Void
+    let content: (DYSlideCloseAction) -> Panel
 
     final class Coordinator {
+        var lastContentID: ContentID
         var lastDismissSignal: Int
-        init(signal: Int) { lastDismissSignal = signal }
+        init(contentID: ContentID, signal: Int) {
+            lastContentID = contentID
+            lastDismissSignal = signal
+        }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(signal: dismissSignal) }
+    func makeCoordinator() -> Coordinator { Coordinator(contentID: contentID, signal: dismissSignal) }
 
     func makeUIViewController(context: Context) -> DYInteractiveSlideHostController<Panel> {
+        context.coordinator.lastContentID = contentID
         context.coordinator.lastDismissSignal = dismissSignal
         return DYInteractiveSlideHostController(onFinishedDismiss: onFinishedDismiss, content: content)
     }
 
     func updateUIViewController(_ vc: DYInteractiveSlideHostController<Panel>, context: Context) {
         vc.onFinishedDismiss = onFinishedDismiss
-        vc.updateRoot(content)
         if context.coordinator.lastDismissSignal != dismissSignal {
             context.coordinator.lastDismissSignal = dismissSignal
             vc.dismissAnimated()
+            return
+        }
+        if context.coordinator.lastContentID != contentID {
+            context.coordinator.lastContentID = contentID
+            vc.updateRoot(content)
         }
     }
 }
 
 private final class DYInteractiveSlideHostController<Panel: View>: UIViewController, UIGestureRecognizerDelegate {
-    private static let maxScrimAlpha: CGFloat = 0.28
+    private static var maxScrimAlpha: CGFloat { 0.28 }
 
-    var onFinishedDismiss: () -> Void
+    private static func shouldCommitDismiss(tx: CGFloat, vx: CGFloat, width: CGFloat) -> Bool {
+        // 明显反向左甩（反悔）：优先取消退出并回弹恢复主页
+        if vx < -280 { return false }
+        // 明显向右轻甩：短距离即可提交退出
+        if vx > 450 && tx > 24 { return true }
+        // 慢速拖动按距离与预测落点综合判定
+        return tx > width * 0.30 || (tx + vx * 0.18 > width * 0.45)
+    }
+
+    var onFinishedDismiss: ((() -> Void)?) -> Void
     private var hosting: UIHostingController<Panel>?
     private let scrimView = UIView()
     private let pageContainer = UIView()
@@ -157,12 +201,13 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     private var finished = false
     private var dragBaseX: CGFloat = 0
     private var lastShadowBounds: CGRect = .zero
+    private var pendingAfterDismiss: (() -> Void)?
 
-    init(onFinishedDismiss: @escaping () -> Void, content: @escaping (@escaping () -> Void) -> Panel) {
+    init(onFinishedDismiss: @escaping ((() -> Void)?) -> Void, content: @escaping (DYSlideCloseAction) -> Panel) {
         self.onFinishedDismiss = onFinishedDismiss
         super.init(nibName: nil, bundle: nil)
         modalPresentationCapturesStatusBarAppearance = true
-        let root = content { [weak self] in self?.dismissAnimated() }
+        let root = content(makeCloseAction())
         hosting = UIHostingController(rootView: root)
     }
 
@@ -172,8 +217,14 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     override var childForStatusBarStyle: UIViewController? { hosting }
     override var childForStatusBarHidden: UIViewController? { hosting }
 
-    func updateRoot(_ content: @escaping (@escaping () -> Void) -> Panel) {
-        hosting?.rootView = content { [weak self] in self?.dismissAnimated() }
+    private func makeCloseAction() -> DYSlideCloseAction {
+        DYSlideCloseAction { [weak self] after in
+            self?.dismissAnimated(afterDismiss: after)
+        }
+    }
+
+    func updateRoot(_ content: @escaping (DYSlideCloseAction) -> Panel) {
+        hosting?.rootView = content(makeCloseAction())
     }
 
     override func viewDidLoad() {
@@ -287,10 +338,13 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     private func finishNow() {
         guard !finished else { return }
         finished = true
-        onFinishedDismiss()
+        let after = pendingAfterDismiss
+        pendingAfterDismiss = nil
+        onFinishedDismiss(after)
     }
 
-    func dismissAnimated(from currentX: CGFloat? = nil, velocity: CGFloat = 0) {
+    func dismissAnimated(from currentX: CGFloat? = nil, velocity: CGFloat = 0, afterDismiss: (() -> Void)? = nil) {
+        if let afterDismiss { pendingAfterDismiss = afterDismiss }
         guard !closing else { return }
         closing = true
         dragging = false
@@ -299,7 +353,7 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
 
         let width = max(view.bounds.width, 1)
         let liveX = pageContainer.layer.presentation()?.affineTransform().tx ?? pageContainer.transform.tx
-        let startX = max(0, currentX ?? liveX)
+        let startX = min(width, max(0, currentX ?? liveX))
         let remaining = max(0, width - startX)
         if !hasEntered || UIAccessibility.isReduceMotionEnabled || remaining <= 12 {
             finishNow()
@@ -331,21 +385,20 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
             let liveX = pageContainer.layer.presentation()?.affineTransform().tx ?? pageContainer.transform.tx
             pageContainer.layer.removeAllAnimations()
             scrimView.layer.removeAllAnimations()
-            dragBaseX = max(0, liveX)
+            dragBaseX = min(width, max(0, liveX))
             pageContainer.transform = CGAffineTransform(translationX: dragBaseX, y: 0)
             scrimView.alpha = Self.maxScrimAlpha * (1 - min(1, dragBaseX / width))
             setEdgeShadow(active: true)
         case .changed:
-            let tx = max(0, dragBaseX + g.translation(in: view).x)
+            let tx = min(width, max(0, dragBaseX + g.translation(in: view).x))
             let progress = min(1, tx / width)
             pageContainer.transform = CGAffineTransform(translationX: tx, y: 0)
             scrimView.alpha = Self.maxScrimAlpha * (1 - progress)
         case .ended, .cancelled, .failed:
             dragging = false
-            let tx = max(0, dragBaseX + g.translation(in: view).x)
+            let tx = min(width, max(0, dragBaseX + g.translation(in: view).x))
             let vx = g.velocity(in: view).x
-            let shouldDismiss = g.state == .ended
-                && (tx > width * 0.28 || (vx > 450 && tx > 24) || (tx + vx * 0.18 > width * 0.45))
+            let shouldDismiss = g.state == .ended && Self.shouldCommitDismiss(tx: tx, vx: vx, width: width)
             if shouldDismiss {
                 haptic.impactOccurred()
                 dismissAnimated(from: tx, velocity: vx)
