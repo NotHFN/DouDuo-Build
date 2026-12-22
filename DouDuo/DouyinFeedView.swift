@@ -3025,6 +3025,10 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             let layout = navHidden ? DYConceptRailLayout.fitting(h - 24, avatar: false)
                                    : DYConceptRailLayout.forScreen(height: h, avatar: false)
             let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+            let landscapeBottomFloor: CGFloat = navHidden
+                ? (12 + DYRailCapsule.width * scale + 10 + max(0, (scale - 1) * layout.height / 2))
+                : 0
+            let straightLandscape = navHidden && !DYDuoMetrics.isDuoHardware
             DDBoostFade {
                 if let actions { actions.id(entry.map { "\($0.tab)-\($0.id)" } ?? "live-channel") }
             }
@@ -3032,16 +3036,19 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             .scaleEffect(scale, anchor: capsuleOnLeft ? .leading : .trailing)
             // 列宽 54、胶囊宽 44 居中：外边距扣掉缩放后多出的一半，按钮和下面那根对齐
             .padding(capsuleOnLeft ? .leading : .trailing,
-                     DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
-            .padding(.bottom, navHidden ? max(12, (h - layout.height) / 2)
-                                        : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
+                     straightLandscape ? 12 : DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
+            .padding(.bottom, max(landscapeBottomFloor,
+                                  navHidden ? max(12, (h - layout.height) / 2)
+                                            : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height)))
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
             .animation(.easeOut(duration: 0.2), value: layout)
         }
         // 挪动量要在忽略安全区之前加：加在外面会叠上系统那一列的宽度，挪过头
         .modifier(DYStatusColumnAlign(enabled: alignsConceptToStatusColumn, tag: "rail"))
-        .ignoresSafeArea(.container, edges: capsuleOnLeft ? [.top, .bottom, .leading] : [.top, .bottom, .trailing])
+        .ignoresSafeArea(.container, edges: (hidesConceptNavForLandscape && !DYDuoMetrics.isDuoHardware)
+                         ? [.top, .bottom]
+                         : (capsuleOnLeft ? [.top, .bottom, .leading] : [.top, .bottom, .trailing]))
         .ignoresSafeArea(.keyboard)
         .modifier(DYRailInputLock())
     }
@@ -3059,23 +3066,30 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     @ViewBuilder
     private var conceptNavDock: some View {
         if hidesConceptNavForLandscape {
-            if conceptOrientation == DYOrientationLock.landscape.rawValue || showsLandscapeSpeed {
-                HStack(spacing: 8) {
-                    if conceptOrientation == DYOrientationLock.landscape.rawValue {
-                        Button { DYOrientationLock.set(.auto) } label: { landscapeUnlockLabel }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("解除横屏锁定")
-                            .accessibilityIdentifier("douyin.orientation.unlock")
-                    }
-                    if showsLandscapeSpeed { conceptLandscapeSpeedButton }
+            let straightLandscape = !DYDuoMetrics.isDuoHardware
+            let landscapeImmersed = DYImmersiveState.shared.on && tab != .live && !DYPlaybackVisibility.shared.paused
+            HStack(spacing: 8) {
+                if conceptOrientation == DYOrientationLock.landscape.rawValue {
+                    Button { DYOrientationLock.set(.auto) } label: { landscapeUnlockLabel }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("解除横屏锁定")
+                        .accessibilityIdentifier("douyin.orientation.unlock")
                 }
-                .padding(capsuleOnLeft ? .leading : .trailing,
-                         showsLandscapeSpeed ? DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug) : 12)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
-                .ignoresSafeArea(.container, edges: capsuleOnLeft ? [.bottom, .leading] : [.bottom, .trailing])
+                if landscapeImmersed {
+                    DYImmersiveExitButton(tint: theme.media.onMedia.color(for: scheme)) {
+                        withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = false }
+                    }
+                } else {
+                    if showsLandscapeSpeed { conceptLandscapeSpeedButton }
+                    if tab != .live { conceptLandscapeImmersiveButton }
+                }
             }
+            .padding(capsuleOnLeft ? .leading : .trailing,
+                     straightLandscape ? 12 : (showsLandscapeSpeed ? DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug) : 12))
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
+            .ignoresSafeArea(.container, edges: straightLandscape ? .bottom : (capsuleOnLeft ? [.bottom, .leading] : [.bottom, .trailing]))
         } else if #available(iOS 27.1, *) {
             DYConceptNavCapsule(channel: tab, mineSelected: false, messagesSelected: false,
                                 unread: noticeUnread, immersive: DYImmersiveState.shared.on && tab != .live,
@@ -3121,6 +3135,30 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         return DYConceptSpeedButton(tint: theme.media.onMedia.color(for: scheme))
             .scaleEffect(scale, anchor: unitAnchor)
             .frame(width: d, height: d, alignment: align)
+    }
+
+    private var conceptLandscapeImmersiveButton: some View {
+        let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+        let d = DYRailCapsule.width * scale
+        let align: Alignment = capsuleOnLeft ? .bottomLeading : .bottomTrailing
+        let unitAnchor: UnitPoint = capsuleOnLeft ? .bottomLeading : .bottomTrailing
+        let active = DYImmersiveState.shared.on
+        return Button {
+            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on.toggle() }
+        } label: {
+            Image(systemName: active ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .foregroundStyle(theme.media.onMedia.color(for: scheme))
+                .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                .contentShape(Circle())
+                .ddMediaGlassCircle()
+        }
+        .buttonStyle(.plain)
+        .themeShadow(.mediaLabel)
+        .scaleEffect(scale, anchor: unitAnchor)
+        .frame(width: d, height: d, alignment: align)
+        .accessibilityLabel(active ? "退出沉浸" : "沉浸")
+        .accessibilityIdentifier("douyin.landscape.immersive")
     }
 
     /// 概念简洁：信息 / 我的页右下角也是这根导航胶囊。点推荐 / 直播关掉信息页回首页对应频道；信息 / 我的原地切换
@@ -4755,6 +4793,15 @@ struct DYUpstreamVideoPage: View {
         return vSize == .compact ? 8 : 56
     }
     private var chromeSidePadding: CGFloat { 12 }
+    /// 直板机横屏时左右贴边避开灵动岛与圆角安全区，竖屏和 Duo 保持原样
+    private var landscapeSafeLeading: CGFloat {
+        guard vSize == .compact, !DYDuoMetrics.isDuoHardware else { return chromeSidePadding }
+        return max(chromeSidePadding, max(insets.leading, DYDuoMetrics.windowLeftInset))
+    }
+    private var landscapeSafeTrailing: CGFloat {
+        guard vSize == .compact, !DYDuoMetrics.isDuoHardware else { return chromeSidePadding }
+        return max(chromeSidePadding, max(insets.trailing, DYDuoMetrics.windowRightInset))
+    }
     // Full-bleed ancestors may report zero safe-area insets. Read the app's
     // foreground key window as a fallback, never a guessed device/rail width.
     private var systemColumnInset: CGFloat {
@@ -4916,7 +4963,8 @@ struct DYUpstreamVideoPage: View {
                         if !chromeMode.bottomActions { Spacer(minLength: 0) }
                         if edge == .trailing, !chromeMode.bottomActions, !capsuleOnLeft { actionRail(fg, edge: edge) }
                     }
-                    .padding(.horizontal, chromeSidePadding)
+                    .padding(.leading, landscapeSafeLeading)
+                    .padding(.trailing, landscapeSafeTrailing)
                     // TikTok 概念版右边没有按钮列，只给导航胶囊让位（胶囊宽 + 边距 + 8 的缝），按钮排能多出约 40pt
                     .padding(.trailing, chromeMode.bottomActions && !capsuleOnLeft && edge == .trailing
                                  ? DYConceptMetrics.trailingReserve - chromeSidePadding : 0)
@@ -4953,7 +5001,8 @@ struct DYUpstreamVideoPage: View {
                             .padding(.bottom, actionsLift)
                     }
                 }
-                .padding(.horizontal, chromeSidePadding)
+                .padding(.leading, landscapeSafeLeading)
+                .padding(.trailing, landscapeSafeTrailing)
                 .padding(.bottom, max(insets.bottom, 18) + (item.images.isEmpty ? 36 : 24))
                 .opacity(boost.boosting ? 0 : 1)
                 .animation(.easeOut(duration: 0.15), value: boost.boosting)
@@ -5170,10 +5219,11 @@ struct DYUpstreamVideoPage: View {
         GeometryReader { screen in
             let h = screen.size.height
             let compactV = vSize == .compact
+            let straightLandscape = compactV && !DYDuoMetrics.isDuoHardware
             let scale = DYConceptMetrics.clampedScale(conceptRailScale)
-            let edge = DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug)
+            let edge = straightLandscape ? 12 : DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug)
             let btnSize = DYRailCapsule.width * scale
-            let landscapeReserve = 12 + btnSize + 8
+            let landscapeReserve = 12 + btnSize + 10 + max(0, (scale - 1) * 120)
             let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - landscapeReserve - 12), avatar: false)
                                   : DYConceptRailLayout.forScreen(height: h, avatar: false)
             ZStack {
@@ -5183,20 +5233,21 @@ struct DYUpstreamVideoPage: View {
                 .environment(\.dyConceptRailLayout, layout)
                 .scaleEffect(scale, anchor: capsuleOnLeft ? .leading : .trailing)
                 .padding(capsuleOnLeft ? .leading : .trailing,
-                         DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
+                         straightLandscape ? 12 : DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
                 .padding(.bottom, compactV ? max(landscapeReserve, (h - layout.height) / 2)
                                            : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
                 .animation(.easeOut(duration: 0.2), value: layout)
                 if compactV {
-                    conceptStandaloneLandscapeControls(fg, scale: scale, btnSize: btnSize, edge: edge)
+                    conceptStandaloneLandscapeControls(fg, scale: scale, btnSize: btnSize, edge: edge,
+                                                       straightLandscape: straightLandscape)
                 } else {
                     conceptStandalonePortraitDock(fg, scale: scale, edge: edge)
                 }
             }
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(.container, edges: (vSize == .compact && !DYDuoMetrics.isDuoHardware) ? [.top, .bottom] : .all)
         .opacity(boost.boosting ? 0 : 1)
         .animation(.easeOut(duration: 0.15), value: boost.boosting)
     }
@@ -5239,11 +5290,12 @@ struct DYUpstreamVideoPage: View {
         .accessibilityIdentifier("douyin.conceptDock")
     }
 
-    private func conceptStandaloneLandscapeControls(_ fg: Color, scale: CGFloat, btnSize: CGFloat, edge: CGFloat) -> some View {
+    private func conceptStandaloneLandscapeControls(_ fg: Color, scale: CGFloat, btnSize: CGFloat, edge: CGFloat,
+                                                    straightLandscape: Bool) -> some View {
         let align: Alignment = capsuleOnLeft ? .bottomLeading : .bottomTrailing
         let unitAnchor: UnitPoint = capsuleOnLeft ? .bottomLeading : .bottomTrailing
         return ZStack {
-            if let onBack {
+            if let onBack, !chromeHidden {
                 Button(action: onBack) {
                     Image(systemName: "chevron.backward")
                         .font(.system(size: 17, weight: .semibold, design: .rounded))
@@ -5256,40 +5308,66 @@ struct DYUpstreamVideoPage: View {
                 .themeShadow(.mediaLabel)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: btnSize, height: btnSize, alignment: .topLeading)
-                .padding(.leading, max(insets.leading, DYDuoMetrics.windowLeftInset, 14))
+                .padding(.leading, straightLandscape ? 12 : max(insets.leading, DYDuoMetrics.windowLeftInset, 14))
                 .padding(.top, max(insets.top, 12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityLabel("返回上一层")
                 .accessibilityIdentifier(backIdentifier)
             }
-            HStack(spacing: 8) {
-                if orientationLock == DYOrientationLock.landscape.rawValue {
-                    Button { DYOrientationLock.set(.auto) } label: {
-                        Image(systemName: "lock.rotation")
-                            .font(.system(size: 17, weight: .semibold, design: .rounded))
-                            .foregroundStyle(fg)
-                            .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
-                            .contentShape(Circle())
-                            .ddMediaGlassCircle()
+            Group {
+                if immersed && !DYPlaybackVisibility.shared.paused {
+                    DYImmersiveExitButton(tint: fg) {
+                        withAnimation(.easeOut(duration: 0.2)) { immersive.on = false }
                     }
-                    .buttonStyle(.plain)
-                    .themeShadow(.mediaLabel)
-                    .scaleEffect(scale, anchor: unitAnchor)
-                    .frame(width: btnSize, height: btnSize, alignment: align)
-                    .accessibilityLabel("解除横屏锁定")
-                    .accessibilityIdentifier("douyin.orientation.unlock")
-                }
-                if item.images.isEmpty, !chromeHidden {
-                    DYConceptSpeedButton(tint: fg)
-                        .themeShadow(.mediaLabel)
-                        .scaleEffect(scale, anchor: unitAnchor)
-                        .frame(width: btnSize, height: btnSize, alignment: align)
-                }
-                if !chromeHidden {
-                    moreMenu(fg, compactCircle: true)
-                        .themeShadow(.mediaLabel)
-                        .scaleEffect(scale, anchor: unitAnchor)
-                        .frame(width: btnSize, height: btnSize, alignment: align)
+                } else {
+                    HStack(spacing: 8) {
+                        if orientationLock == DYOrientationLock.landscape.rawValue {
+                            Button { DYOrientationLock.set(.auto) } label: {
+                                Image(systemName: "lock.rotation")
+                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(fg)
+                                    .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                                    .contentShape(Circle())
+                                    .ddMediaGlassCircle()
+                            }
+                            .buttonStyle(.plain)
+                            .themeShadow(.mediaLabel)
+                            .scaleEffect(scale, anchor: unitAnchor)
+                            .frame(width: btnSize, height: btnSize, alignment: align)
+                            .accessibilityLabel("解除横屏锁定")
+                            .accessibilityIdentifier("douyin.orientation.unlock")
+                        }
+                        if item.images.isEmpty, !chromeHidden {
+                            DYConceptSpeedButton(tint: fg)
+                                .themeShadow(.mediaLabel)
+                                .scaleEffect(scale, anchor: unitAnchor)
+                                .frame(width: btnSize, height: btnSize, alignment: align)
+                        }
+                        if !chromeHidden {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) { immersive.on.toggle() }
+                            } label: {
+                                Image(systemName: immersed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(fg)
+                                    .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                                    .contentShape(Circle())
+                                    .ddMediaGlassCircle()
+                            }
+                            .buttonStyle(.plain)
+                            .themeShadow(.mediaLabel)
+                            .scaleEffect(scale, anchor: unitAnchor)
+                            .frame(width: btnSize, height: btnSize, alignment: align)
+                            .accessibilityLabel(immersed ? "退出沉浸" : "沉浸")
+                            .accessibilityIdentifier("douyin.standalone.landscape.immersive")
+                        }
+                        if !chromeHidden {
+                            moreMenu(fg, compactCircle: true)
+                                .themeShadow(.mediaLabel)
+                                .scaleEffect(scale, anchor: unitAnchor)
+                                .frame(width: btnSize, height: btnSize, alignment: align)
+                        }
+                    }
                 }
             }
             .padding(capsuleOnLeft ? .leading : .trailing, edge)
@@ -6241,6 +6319,10 @@ struct DYCommentPanel: View {
     /// 滚回去之前别让可见性回调把「最上面那条」改成第一条
     @State private var restoringScroll = false
     @FocusState private var inputFocused: Bool
+    /// 评论区直接叠弹博主主页（1:1 横向推入/右滑返回），不关闭评论区，返回后精确停在原滚动位置与展开态
+    @State private var inlineAuthor: DYAweme.Author?
+    @State private var inlineWeb: DYWebTarget?
+    @State private var inlineAuthorCoverID = UUID()
     /// 点评论 / 名字回复时自动弹出键盘
     private let replyAutoKeyboard = true
 
@@ -6266,6 +6348,7 @@ struct DYCommentPanel: View {
                                  authorTrailingInset: max(0, headerTrailingInset - trailingInset),
                                  closeAtLeading: horizontalStatus,
                                  stacksAuthorInfo: horizontalStatus)
+                .environment(\.dyOpenCommentAuthor, openCommentAuthor == nil ? nil : { presentCommentAuthor($0) })
                 .padding(.trailing, trailingInset)
             Divider()
         }
@@ -6360,6 +6443,27 @@ struct DYCommentPanel: View {
         .dyReloginSheet(isPresented: $showRelogin, bridge: bridge) { ok in
             sendErr = ok ? "已核验账号资料；评论权限未确认，草稿已保留，请勿连续重发" : "未完成账号核验；原登录和草稿未自动清理"
         }
+        .dyHorizontalSlideCover(item: $inlineAuthor, onCoverChange: { active in
+            if active { DDPlayback.shared.beginOwnedCover(inlineAuthorCoverID) }
+            else { DDPlayback.shared.endOwnedCover(inlineAuthorCoverID) }
+        }) { a, close in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in
+                    inlineWeb = DYWebTarget(url: u)
+                }, onAnimatedClose: close)
+            }
+        }
+        .fullScreenCover(item: $inlineWeb) { t in
+            DouyinWebScreen(start: t.url)
+        }
+        .onDisappear {
+            if inlineAuthor == nil { DDPlayback.shared.endOwnedCover(inlineAuthorCoverID) }
+        }
+    }
+
+    private func presentCommentAuthor(_ author: DYAweme.Author) {
+        inputFocused = false
+        inlineAuthor = author
     }
 
     private var upstreamBody: some View {
@@ -7103,9 +7207,9 @@ struct DYCommentPanel: View {
     /// 头像 / 昵称可点进作者主页。没有 sec_uid（匿名、已注销）或是本地待发送的评论时原样显示，点击仍落到整行的回复。
     @ViewBuilder
     private func authorLink<Label: View>(_ c: DYComment, @ViewBuilder label: () -> Label) -> some View {
-        if let open = openCommentAuthor, let sec = c.sec, !sec.isEmpty, !DYPendingSend.isLocal(c.id) {
+        if openCommentAuthor != nil, let sec = c.sec, !sec.isEmpty, !DYPendingSend.isLocal(c.id) {
             Button {
-                open(DYAweme.Author(name: c.name, avatar: c.avatar, secUid: sec, uid: c.uid))
+                presentCommentAuthor(DYAweme.Author(name: c.name, avatar: c.avatar, secUid: sec, uid: c.uid))
             } label: { label() }
             .buttonStyle(.plain)
             .accessibilityIdentifier("douyin.comment.author")
@@ -7324,15 +7428,15 @@ struct DYCommentPanel: View {
     }
 
     private func openAuthorOrResolve(_ author: DYAweme.Author) {
-        guard let open = openCommentAuthor else { return }
+        guard openCommentAuthor != nil else { return }
         if let sec = author.secUid, !sec.isEmpty {
-            open(author)
+            presentCommentAuthor(author)
             return
         }
         guard let uid = author.uid, !uid.isEmpty, !author.name.isEmpty else { return }
         Task {
             if let resolved = await bridge.resolveAuthorSec(author) {
-                open(resolved)
+                presentCommentAuthor(resolved)
             } else {
                 sendErr = "暂时无法获取该用户主页"
             }

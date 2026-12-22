@@ -436,6 +436,8 @@ struct PlayerPage: View {
     @Environment(\.duoCleanScreen) private var cleanScreen
     @Environment(\.duoContentInsets) private var chromeInsets
     @Environment(\.ddCoverLevel) private var coverLevel
+    @Environment(\.verticalSizeClass) private var vSize
+    @AppStorage(DYVideoFit.landscapePreferenceKey) private var landscapeFill = DYVideoFit.defaultLandscapeFill
     let id: String
     let url: URL
     let knownDuration: Double
@@ -618,7 +620,9 @@ struct PlayerPage: View {
     /// 评论打开且外屏要把横屏视频移到评论上方：四种界面都一样
     private var showsVideoAboveComments: Bool { isActive && commentVideoFrame != nil }
 
-    private var fillsVideoPlane: Bool { fillWidth && !showsVideoAboveComments }
+    /// 横屏紧凑高度（直板机横屏 / 外屏横放）默认完整显示，避免 16:9 视频被 19.5:9 屏幕裁掉上下 ~18% 画面。
+    private var effectiveFillWidth: Bool { vSize == .compact ? landscapeFill : fillWidth }
+    private var fillsVideoPlane: Bool { effectiveFillWidth && !showsVideoAboveComments }
     /// 实际播放速度（含按住的临时 2 倍）：播放器、音频引擎、弹幕时钟和倍速角标都认这一个值
     private var actualRate: Double { rateBoost ? 2 : effectiveRate }
     private var playRate: Float { Float(actualRate) }
@@ -1522,7 +1526,11 @@ struct PlayerPage: View {
         }
         let startedNormal = pinchBaseScale <= DYVideoFit.releasedScale + 0.01
         if startedNormal, finalScale < DYVideoFit.pinchFitBelow {
-            DYVideoFit.applyPinchEnd(magnitude: finalScale, endedNormally: true, notify: onFillWidthChange)
+            if vSize == .compact {
+                landscapeFill = false
+            } else {
+                DYVideoFit.applyPinchEnd(magnitude: finalScale, endedNormally: true, notify: onFillWidthChange)
+            }
         }
         withAnimation(.snappy(duration: 0.22)) { resetZoom() }
     }
@@ -1589,21 +1597,26 @@ struct PlayerPage: View {
         let pos = seeking ? seekPreview : cur
         let frac = duration > 0 ? max(0, min(1, pos / duration)) : 0
         // 不显示时间（拖动时预览气泡里有），只留细进度条
-        return VStack(spacing: 0) {
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    // 平时半透明不挡画面，只有进度条拖动时才变实
-                    Capsule().fill(.white.opacity(seeking ? 0.28 : 0.12)).frame(height: (seeking ? 6 : 2) * ui)
-                    Capsule().fill(.white.opacity(seeking ? 1 : 0.4)).frame(width: g.size.width * frac, height: (seeking ? 6 : 2) * ui)
-                    Circle().fill(.white.opacity(seeking ? 1 : 0.45)).frame(width: (seeking ? 15 : 6) * ui, height: (seeking ? 15 : 6) * ui)
-                        .offset(x: max(0, g.size.width * frac - (seeking ? 7.5 : 3) * ui))
+            let barLeading: CGFloat = (vSize == .compact && !DYDuoMetrics.isDuoHardware)
+                ? max(16 * ui, DYDuoMetrics.windowLeftInset) : 16 * ui
+            let barTrailing: CGFloat = (vSize == .compact && !DYDuoMetrics.isDuoHardware)
+                ? max(16 * ui, DYDuoMetrics.windowRightInset) : 16 * ui
+            return VStack(spacing: 0) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        // 平时半透明不挡画面，只有进度条拖动时才变实
+                        Capsule().fill(.white.opacity(seeking ? 0.28 : 0.12)).frame(height: (seeking ? 6 : 2) * ui)
+                        Capsule().fill(.white.opacity(seeking ? 1 : 0.4)).frame(width: g.size.width * frac, height: (seeking ? 6 : 2) * ui)
+                        Circle().fill(.white.opacity(seeking ? 1 : 0.45)).frame(width: (seeking ? 15 : 6) * ui, height: (seeking ? 15 : 6) * ui)
+                            .offset(x: max(0, g.size.width * frac - (seeking ? 7.5 : 3) * ui))
+                    }
+                    .frame(maxHeight: .infinity)
+                    .onAppear { barWidth = g.size.width }
+                    .onChange(of: g.size.width) { _, w in barWidth = w }
                 }
-                .frame(maxHeight: .infinity)
-                .onAppear { barWidth = g.size.width }
-                .onChange(of: g.size.width) { _, w in barWidth = w }
-            }
-            .frame(height: 16 * ui)
-            .padding(.horizontal, 16 * ui)
+                .frame(height: 16 * ui)
+                .padding(.leading, barLeading)
+                .padding(.trailing, barTrailing)
             // 拖动区：进度条往上多 20pt 好按，不往下占空白
             .padding(.top, 20 * ui)
             .contentShape(Rectangle())

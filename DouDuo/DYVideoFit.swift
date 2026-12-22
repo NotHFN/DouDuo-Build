@@ -9,6 +9,10 @@ enum DYVideoFit {
     static let moreIdentifier = "douyin.quick.fit"
     /// 与原来的 @AppStorage 默认值一致。本热修不改默认缩放策略。
     static let defaultFillWidth = true
+    /// 横屏全屏默认完整显示（false = aspectFit，不裁切 16:9 上下字幕与画面，左右天然避开灵动岛）；
+    /// 竖屏仍由 `preferenceKey` 独立控制默认铺满宽度。
+    static let landscapePreferenceKey = "douyin_autofit_landscape_v1"
+    static let defaultLandscapeFill = false
     /// 松手后临时捏合缩放必须回到 1，模式只由 fillWidth 决定。
     static let releasedScale: CGFloat = 1
     static let pinchFitBelow: CGFloat = 0.94
