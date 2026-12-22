@@ -62,10 +62,14 @@ extension View {
     /// - 超过阈值或轻甩即按手速顺滑飞出并无动画卸载覆盖层，消除系统转场尾帧吞触摸。
     func dyHorizontalSlideCover<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
+        edgeWidth: CGFloat? = nil,
+        bottomExcludeHeight: CGFloat = 0,
         onCoverChange: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder content: @escaping (Item, DYSlideCloseAction) -> Content
     ) -> some View {
-        modifier(DYHorizontalSlidePresenter(item: item, onCoverChange: onCoverChange, content: content))
+        modifier(DYHorizontalSlidePresenter(item: item, edgeWidth: edgeWidth,
+                                            bottomExcludeHeight: bottomExcludeHeight,
+                                            onCoverChange: onCoverChange, content: content))
     }
 }
 
@@ -76,6 +80,8 @@ private struct DYSlideSession<Item: Identifiable>: Identifiable {
 
 private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
+    var edgeWidth: CGFloat? = nil
+    var bottomExcludeHeight: CGFloat = 0
     let onCoverChange: (Bool) -> Void
     @ViewBuilder var content: (Item, DYSlideCloseAction) -> Panel
     @State private var session: DYSlideSession<Item>?
@@ -177,7 +183,11 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
                     .fullScreenCover(item: $session, onDismiss: {
                         completeDismissCycle()
                     }) { activeSession in
-                        DYHorizontalSlideBridge(contentID: activeSession.id, dismissSignal: dismissSignal, onFinishedDismiss: { after in
+                        DYHorizontalSlideBridge(contentID: activeSession.id,
+                                                dismissSignal: dismissSignal,
+                                                edgeWidth: edgeWidth,
+                                                bottomExcludeHeight: bottomExcludeHeight,
+                                                onFinishedDismiss: { after in
                             beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
                         }) { close in
                             content(activeSession.item, close)
@@ -194,6 +204,8 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
 private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIViewControllerRepresentable {
     let contentID: ContentID
     let dismissSignal: Int
+    var edgeWidth: CGFloat? = nil
+    var bottomExcludeHeight: CGFloat = 0
     let onFinishedDismiss: ((() -> Void)?) -> Void
     let content: (DYSlideCloseAction) -> Panel
 
@@ -211,11 +223,16 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
     func makeUIViewController(context: Context) -> DYInteractiveSlideHostController<Panel> {
         context.coordinator.lastContentID = contentID
         context.coordinator.lastDismissSignal = dismissSignal
-        return DYInteractiveSlideHostController(onFinishedDismiss: onFinishedDismiss, content: content)
+        let vc = DYInteractiveSlideHostController(onFinishedDismiss: onFinishedDismiss, content: content)
+        vc.edgeWidth = edgeWidth
+        vc.bottomExcludeHeight = bottomExcludeHeight
+        return vc
     }
 
     func updateUIViewController(_ vc: DYInteractiveSlideHostController<Panel>, context: Context) {
         vc.onFinishedDismiss = onFinishedDismiss
+        vc.edgeWidth = edgeWidth
+        vc.bottomExcludeHeight = bottomExcludeHeight
         if context.coordinator.lastDismissSignal != dismissSignal {
             context.coordinator.lastDismissSignal = dismissSignal
             vc.dismissAnimated()
@@ -241,6 +258,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     }
 
     var onFinishedDismiss: ((() -> Void)?) -> Void
+    var edgeWidth: CGFloat? = nil
+    var bottomExcludeHeight: CGFloat = 0
     private var hosting: UIHostingController<Panel>?
     private let scrimView = UIView()
     private let pageContainer = UIView()
@@ -475,11 +494,17 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard !closing, presentedViewController == nil, hosting?.presentedViewController == nil,
+              !DYVideoZoomState.isZoomed,
               let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1 else { return false }
         let refView = view ?? pg.view
         guard let refView else { return false }
-        let vel = pg.velocity(in: refView)
+        let loc = pg.location(in: refView)
         let tr = pg.translation(in: refView)
+        let startX = loc.x - tr.x
+        let startY = loc.y - tr.y
+        if let edgeWidth, startX > edgeWidth { return false }
+        if bottomExcludeHeight > 0, startY > refView.bounds.height - bottomExcludeHeight { return false }
+        let vel = pg.velocity(in: refView)
         let dx = abs(vel.x) > 1 ? vel.x : tr.x
         let dy = abs(vel.y) > 1 ? vel.y : tr.y
         return dx > 0 && dx > abs(dy) * 1.35
@@ -491,8 +516,18 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         guard !closing, presentedViewController == nil, hosting?.presentedViewController == nil,
+              !DYVideoZoomState.isZoomed,
               let otherPan = other as? UIPanGestureRecognizer,
               otherPan.minimumNumberOfTouches <= 1 else { return false }
+        if let refView = view {
+            let touchPt: CGPoint? = if g.numberOfTouches == 1 { g.location(in: refView) }
+            else if otherPan.numberOfTouches == 1 { otherPan.location(in: refView) }
+            else { nil }
+            if let touchPt {
+                if let edgeWidth, touchPt.x > edgeWidth { return false }
+                if bottomExcludeHeight > 0, touchPt.y > refView.bounds.height - bottomExcludeHeight { return false }
+            }
+        }
         if let sv = other.view as? UIScrollView,
            sv.contentSize.width > sv.bounds.width + 1,
            sv.contentOffset.x > -sv.adjustedContentInset.left + 1 {
@@ -621,7 +656,9 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
                 let touchX: CGFloat? = if g.numberOfTouches == 1 { g.location(in: host).x }
                 else if otherPan.numberOfTouches == 1 { otherPan.location(in: host).x }
                 else { nil }
-                guard let touchX, touchX <= edgeWidth else { return false }
+                // 预查询时 numberOfTouches 可能尚未落位（touchX == nil），此时放行依赖，
+                // 真正移动 1 帧后 gestureRecognizerShouldBegin 会立刻对 edgeWidth 外返回 false。
+                if let touchX, touchX > edgeWidth { return false }
             }
             if let sv = other.view as? UIScrollView,
                sv.contentSize.width > sv.bounds.width + 1,

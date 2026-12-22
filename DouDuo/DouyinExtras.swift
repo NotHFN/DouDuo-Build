@@ -1738,6 +1738,8 @@ struct DYListPlayer: View {
     @State private var authorSheet: DYAweme.Author?
     @State private var authorCoverID = UUID()
     let offlineLibrary: Bool
+    /// 由外层 1:1 横向滑出容器注入的关闭动作（如从博主主页点开作品时）；为 nil 时沿用系统 dismiss + 左缘返回。
+    let onAnimatedClose: DYSlideCloseAction?
     @State private var networkIsOffline = false
     @State private var failedOfflineVideos: Set<String> = []
     @State private var userScrolling = false
@@ -1745,21 +1747,24 @@ struct DYListPlayer: View {
 
     init(bridge: DouyinBridge, title: String, items: [DYAweme], start: Int,
          loadMore: (() async -> [DYAweme])? = nil, onAuthor: @escaping (DYAweme) -> Void,
-         commentFocus: DYCommentFocus? = nil, hardStopOnDismiss: Bool = false, presentsAuthor: Bool = false) {
+         commentFocus: DYCommentFocus? = nil, hardStopOnDismiss: Bool = false, presentsAuthor: Bool = false,
+         onAnimatedClose: DYSlideCloseAction? = nil) {
         self.init(bridge: bridge, title: title, playback: DYListPlayback(items: items, start: start),
                   loadMore: loadMore, onAuthor: onAuthor, commentFocus: commentFocus,
-                  hardStopOnDismiss: hardStopOnDismiss, presentsAuthor: presentsAuthor)
+                  hardStopOnDismiss: hardStopOnDismiss, presentsAuthor: presentsAuthor,
+                  onAnimatedClose: onAnimatedClose)
     }
 
     init(bridge: DouyinBridge, title: String, playback: DYListPlayback,
          loadMore: (() async -> [DYAweme])? = nil, loadOlder: (() async -> [DYAweme])? = nil,
          onAuthor: @escaping (DYAweme) -> Void,
          commentFocus: DYCommentFocus? = nil, hardStopOnDismiss: Bool = false, presentsAuthor: Bool = false,
-         offlineLibrary: Bool = false) {
+         offlineLibrary: Bool = false, onAnimatedClose: DYSlideCloseAction? = nil) {
         self.bridge = bridge; self.title = title
         self.presentsAuthor = presentsAuthor
         self.commentFocus = commentFocus
         self.offlineLibrary = offlineLibrary
+        self.onAnimatedClose = onAnimatedClose
         _networkIsOffline = State(initialValue: offlineLibrary && DYOfflineDownloads.shared.isOffline)
         self.hardStopOnDismiss = hardStopOnDismiss
         _showComments = State(initialValue: commentFocus != nil)
@@ -1769,12 +1774,16 @@ struct DYListPlayer: View {
         self.onAuthor = onAuthor
     }
 
+    private func closePlayer() {
+        if let onAnimatedClose { onAnimatedClose() } else { dismiss() }
+    }
+
     private var current: DYAweme? { playback.items.first { $0.id == playback.currentID } }
     private var allowsOnlineActions: Bool { !offlineLibrary || !networkIsOffline }
 
     var body: some View {
         DYCommentPlayerLayout(bridge: bridge, aweme: current, showComments: $showComments, focus: commentFocus,
-                              onBack: { dismiss() }, backIdentifier: offlineLibrary ? "offline.library.close" : "douyin.list.back",
+                              onBack: { closePlayer() }, backIdentifier: offlineLibrary ? "offline.library.close" : "douyin.list.back",
                               allowsComments: allowsOnlineActions, allowsResidentComments: !offlineLibrary) { insets in
             ZStack(alignment: .topLeading) {
                 Color.ddBackground.ignoresSafeArea()
@@ -1788,8 +1797,8 @@ struct DYListPlayer: View {
                 }
             }
         }
-        // 左缘右滑返回上一层（博主主页 / 我的 / 搜索结果 / 消息里点开的视频）
-        .dyEdgeBack(enabled: searchSession == nil) { dismiss() }
+        // 左缘右滑返回上一层（博主主页由外层 1:1 滑出容器接管时关闭重复识别；我的 / 搜索 / 消息里点开的视频保留）
+        .dyEdgeBack(enabled: onAnimatedClose == nil && searchSession == nil) { closePlayer() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
         .accessibilityValue(playback.currentID ?? "")
@@ -3661,6 +3670,7 @@ struct DYAuthorScreen: View {
     @State private var player: DYAuthorPlay?
     @State private var avatarPhoto: DYPhotoViewerTarget?
     @State private var compactTitle = false
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
 
     private func openAvatarViewer() {
         guard let raw = user?.avatar ?? author.avatar, let url = URL(string: raw) else { return }
@@ -3797,14 +3807,21 @@ struct DYAuthorScreen: View {
         } message: {
             Text(blocked ? "解除拉黑后，对方可以搜索到你，可以给你发私信" : "拉黑后，对方将无法搜索到你，也不能给你发私信")
         }
-        .fullScreenCover(item: $player, onDismiss: {
-            onWorkPresentationChange?(false)
-            // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条
-            let last = DDNowPlaying.id
-            if !last.isEmpty, posts.contains(where: { $0.id == last }) { recentID = last }
-        }) { p in
+        .dyHorizontalSlideCover(
+            item: $player,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            onCoverChange: { active in
+                onWorkPresentationChange?(active)
+                if !active {
+                    // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条
+                    let last = DDNowPlaying.id
+                    if !last.isEmpty, posts.contains(where: { $0.id == last }) { recentID = last }
+                }
+            }
+        ) { p, close in
             DYListPlayer(bridge: bridge, title: author.name.isEmpty ? "作品" : author.name, playback: p.playback,
-                         loadMore: { await loadPosts() }, onAuthor: { _ in })
+                         loadMore: { await loadPosts() }, onAuthor: { _ in }, onAnimatedClose: close)
                 .environment(\.dyRightEdgeOpensAuthor, false)
         }
         .task {

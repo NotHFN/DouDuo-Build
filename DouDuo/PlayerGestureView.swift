@@ -19,8 +19,8 @@ struct PlayerGestureView: UIViewRepresentable {
     var onSeekBegan: () -> Void
     var onSeekChanged: (CGFloat, CGFloat) -> Void         // (横向位移, 宽度)
     var onSeekEnded: () -> Void
-    var onEdgeChanged: (CGFloat) -> Void = { _ in }        // 左缘右滑过程中：位移跟手
-    var onEdgeEnded: (CGFloat, CGFloat, CGFloat) -> Void = { _, _, _ in }  // 松手：(位移, 横向速度, 屏宽)
+    var onEdgeChanged: ((CGFloat) -> Void)? = nil        // 左缘右滑过程中：位移跟手
+    var onEdgeEnded: ((CGFloat, CGFloat, CGFloat) -> Void)? = nil  // 松手：(位移, 横向速度, 屏宽)
     /// 竖向优先（抖音短视频：上下滑切视频是主操作，只有明显横向才接管导航）；影库保持横向偏置
     var verticalFirst = false
     /// When provided, a horizontal gesture navigates once on release and never seeks.
@@ -281,11 +281,11 @@ struct PlayerGestureView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cancelPendingTap()
-                parent.onEdgeChanged(0)
+                parent.onEdgeChanged?(0)
             case .changed:
-                parent.onEdgeChanged(max(0, dx))      // 跟手位移上报给容器，画面 1:1 右移
+                parent.onEdgeChanged?(max(0, dx))      // 跟手位移上报给容器，画面 1:1 右移
             case .ended, .cancelled, .failed:
-                parent.onEdgeEnded(max(0, dx), g.velocity(in: v).x, v.bounds.width)
+                parent.onEdgeEnded?(max(0, dx), g.velocity(in: v).x, v.bounds.width)
             default: break
             }
         }
@@ -374,7 +374,8 @@ struct PlayerGestureView: UIViewRepresentable {
                 }
             }
             if g is UIScreenEdgePanGestureRecognizer {
-                return parent.onHorizontalSwipe == nil && parent.onHorizontalDrag == nil
+                return (parent.onEdgeChanged != nil || parent.onEdgeEnded != nil)
+                    && parent.onHorizontalSwipe == nil && parent.onHorizontalDrag == nil
             }
             guard let pg = g as? UIPanGestureRecognizer, let v = view else { return true }
             // 长按（2 倍速）期间不触发快进
