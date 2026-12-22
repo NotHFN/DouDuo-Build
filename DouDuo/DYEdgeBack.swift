@@ -8,6 +8,77 @@ enum DYSwipeLeftProfile {
     static let defaultOn = true
 }
 
+/// 当前可见图集页状态：让外层 1:1 右滑返回容器准确区分「在第 1 张图（整屏右滑返回）」与
+/// 「在第 2+ 张图（画面主体右滑翻上一张，左缘 32pt 内右滑直接返回）」，不受 SwiftUI
+/// `TabView(.page)` 底层 `_UIQueuingScrollView` 恒定偏移的误判，且严格按容器视图归属隔离。
+@MainActor
+enum DYGalleryPageState {
+    private struct Entry {
+        weak var view: UIView?
+        var page: Int
+    }
+    private static var entries: [UUID: Entry] = [:]
+
+    static func update(owner: UUID, view: UIView?, active: Bool, page: Int) {
+        entries = entries.filter { $0.value.view != nil }
+        if active, let view {
+            entries[owner] = Entry(view: view, page: page)
+        } else {
+            entries.removeValue(forKey: owner)
+        }
+    }
+
+    static func clear(owner: UUID) {
+        entries.removeValue(forKey: owner)
+    }
+
+    /// 查询某个容器视图内部当前活跃图集的页码（不在容器内则返回 nil，避免底层推荐流串扰）。
+    static func activePage(inside container: UIView) -> Int? {
+        for entry in entries.values {
+            if let v = entry.view, v.isDescendant(of: container), !v.isHidden, v.window != nil {
+                return entry.page
+            }
+        }
+        return nil
+    }
+}
+
+/// 挂在图集视图内部，向 `DYGalleryPageState` 实时上报活跃态与当前页码。
+struct DYGalleryPageReporter: UIViewRepresentable {
+    let owner: UUID
+    let active: Bool
+    let page: Int
+
+    func makeUIView(context: Context) -> AnchorView {
+        let v = AnchorView()
+        v.isUserInteractionEnabled = false
+        v.owner = owner
+        return v
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.owner = owner
+        view.active = active
+        view.page = page
+        DYGalleryPageState.update(owner: owner, view: view, active: active && view.window != nil, page: page)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: ()) {
+        DYGalleryPageState.clear(owner: view.owner)
+    }
+
+    final class AnchorView: UIView {
+        var owner = UUID()
+        var active = false
+        var page = 0
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            DYGalleryPageState.update(owner: owner, view: self, active: active && window != nil, page: page)
+        }
+    }
+}
+
 /// 左缘右滑返回上一层：通过 UIKit 手势按起手方向仲裁（仅在最左 stripWidth 内且明显向右横滑时才接管），
 /// 竖滑与点击 100% 透传，不再用透明 SwiftUI 挡板吃掉左侧首列作品的滚动与点击。
 struct DYEdgeBackStrip: ViewModifier {
@@ -515,7 +586,12 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         let tr = pg.translation(in: refView)
         let startX = loc.x - tr.x
         let startY = loc.y - tr.y
-        if let edgeWidth, startX > edgeWidth { return false }
+        let effectiveEdgeWidth: CGFloat? = if let galleryPage = DYGalleryPageState.activePage(inside: pageContainer), galleryPage > 0 {
+            min(edgeWidth ?? DYEdgeBackStrip.stripWidth, DYEdgeBackStrip.stripWidth)
+        } else {
+            edgeWidth
+        }
+        if let effectiveEdgeWidth, startX > effectiveEdgeWidth { return false }
         if bottomExcludeHeight > 0, startY > refView.bounds.height - bottomExcludeHeight { return false }
         let vel = pg.velocity(in: refView)
         let dx = abs(vel.x) > 1 ? vel.x : tr.x
@@ -532,16 +608,30 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
               !DYVideoZoomState.isZoomed,
               let otherPan = other as? UIPanGestureRecognizer,
               otherPan.minimumNumberOfTouches <= 1 else { return false }
+        let galleryPage = DYGalleryPageState.activePage(inside: pageContainer)
+        let effectiveEdgeWidth: CGFloat? = if let galleryPage, galleryPage > 0 {
+            min(edgeWidth ?? DYEdgeBackStrip.stripWidth, DYEdgeBackStrip.stripWidth)
+        } else {
+            edgeWidth
+        }
+        var touchX: CGFloat? = nil
         if let refView = view {
             let touchPt: CGPoint? = if g.numberOfTouches == 1 { g.location(in: refView) }
             else if otherPan.numberOfTouches == 1 { otherPan.location(in: refView) }
             else { nil }
             if let touchPt {
-                if let edgeWidth, touchPt.x > edgeWidth { return false }
+                touchX = touchPt.x
+                if let effectiveEdgeWidth, touchPt.x > effectiveEdgeWidth { return false }
                 if bottomExcludeHeight > 0, touchPt.y > refView.bounds.height - bottomExcludeHeight { return false }
             }
         }
-        if let sv = other.view as? UIScrollView,
+        let inLeftEdge = touchX.map { $0 <= DYEdgeBackStrip.stripWidth } ?? (effectiveEdgeWidth != nil)
+        if let galleryPage {
+            // 图集第 1 张整屏右滑直接返回；第 2 张及以后仅左缘 32pt 内右滑返回，画面主体右滑留给翻上一张图。
+            return galleryPage == 0 || inLeftEdge
+        }
+        if !inLeftEdge,
+           let sv = other.view as? UIScrollView,
            sv.contentSize.width > sv.bounds.width + 1,
            sv.contentOffset.x > -sv.adjustedContentInset.left + 1 {
             return false
@@ -644,7 +734,8 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard enabled, let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1,
+            guard enabled, !DYVideoZoomState.isZoomed,
+                  let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1,
                   let v = pg.view else { return false }
             if let edgeWidth {
                 let startX = pg.location(in: v).x - pg.translation(in: v).x
@@ -663,15 +754,23 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard enabled, let host,
+                  !DYVideoZoomState.isZoomed,
                   let otherPan = other as? UIPanGestureRecognizer,
                   otherPan.minimumNumberOfTouches <= 1 else { return false }
+            var touchX: CGFloat? = nil
             if let edgeWidth {
-                let touchX: CGFloat? = if g.numberOfTouches == 1 { g.location(in: host).x }
+                touchX = if g.numberOfTouches == 1 { g.location(in: host).x }
                 else if otherPan.numberOfTouches == 1 { otherPan.location(in: host).x }
                 else { nil }
                 // 预查询时 numberOfTouches 可能尚未落位（touchX == nil），此时放行依赖，
                 // 真正移动 1 帧后 gestureRecognizerShouldBegin 会立刻对 edgeWidth 外返回 false。
                 if let touchX, touchX > edgeWidth { return false }
+            }
+            // 左缘返回手势优先于横向翻图（TabView / _UIQueuingScrollView），避免图集锁死左缘返回
+            let inLeftEdge = edgeWidth != nil || (touchX.map { $0 <= DYEdgeBackStrip.stripWidth } ?? false)
+            if inLeftEdge { return true }
+            if let galleryPage = DYGalleryPageState.activePage(inside: host) {
+                return galleryPage == 0
             }
             if let sv = other.view as? UIScrollView,
                sv.contentSize.width > sv.bounds.width + 1,

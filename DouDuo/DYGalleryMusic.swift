@@ -161,6 +161,7 @@ struct DYImageGallery: View {
         zoomBase = 1
         zoomOffset = .zero
         dragBase = .zero
+        DYVideoZoomState.set(false, owner: playbackID)
     }
 
     private func clampedOffset(_ raw: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
@@ -281,6 +282,7 @@ struct DYImageGallery: View {
                         let next = min(4.0, max(0.9, zoomBase * v.magnification))
                         zoomScale = next
                         zoomOffset = clampedOffset(zoomOffset, scale: next, in: geo.size)
+                        DYVideoZoomState.set(isActive && next > 1.02, owner: playbackID)
                     }
                     .onEnded { _ in
                         if zoomScale < 1.05 {
@@ -290,6 +292,7 @@ struct DYImageGallery: View {
                             zoomBase = zoomScale
                             zoomOffset = clampedOffset(zoomOffset, scale: zoomScale, in: geo.size)
                             dragBase = zoomOffset
+                            DYVideoZoomState.set(isActive, owner: playbackID)
                         }
                     }
             )
@@ -330,6 +333,11 @@ struct DYImageGallery: View {
             case .second: audio.togglePause()
             }
         })
+        .background(
+            DYGalleryPageReporter(owner: playbackID, active: isActive, page: page)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
         .dyPhotoViewer($viewer)
         .accessibilityIdentifier("douyin.gallery")
         .onAppear {
@@ -346,12 +354,15 @@ struct DYImageGallery: View {
         }
         .onDisappear {
             prefetchTask?.cancel()
+            DYVideoZoomState.set(false, owner: playbackID)
+            DYGalleryPageState.clear(owner: playbackID)
             DDPlayback.shared.unregister(playbackID)
             audio.teardown()
         }
         .onChange(of: page) { _, _ in if isZoomed { resetZoom() } }
         .onChange(of: isActive) { _, active in
             if !active && isZoomed { resetZoom() }
+            if !active { DYVideoZoomState.set(false, owner: playbackID) }
             syncAudio(url: musicURL, active: active, muted: muted)
             if active { prefetch() }
         }
