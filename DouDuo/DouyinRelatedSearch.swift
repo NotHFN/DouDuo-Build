@@ -31,12 +31,11 @@ struct DYRelatedSearchScreen: View {
     var body: some View {
         DYSearchScreen(bridge: bridge, onAuthor: { author = $0.author }, initialQuery: word,
                        session: session, onClose: onClose)
-            .sheet(item: $author) { a in
+            .dyHorizontalSlideCover(item: $author) { a, close in
                 NavigationStack {
                     DYAuthorScreen(bridge: bridge, author: a, onWeb: { url in
-                        author = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { web = DYWebTarget(url: url) }
-                    })
+                        web = DYWebTarget(url: url)
+                    }, onAnimatedClose: close)
                 }
             }
             .fullScreenCover(item: $web) { t in DouyinWebScreen(start: t.url) }

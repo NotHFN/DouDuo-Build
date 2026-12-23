@@ -7,11 +7,12 @@ struct DYOfflineDownloadScreen: View {
     @ObservedObject private var downloads = DYOfflineDownloads.shared
     @AppStorage(DYOfflineDownloads.automaticDownloadKey) private var automaticDownload = false
     @AppStorage(DYOfflineDownloads.downloadTargetKey) private var targetCount = 50
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var downloadButtonHeight = 54.0
     @State private var requestedCount = 50
-    @State private var showLibrary = false
-    @State private var libraryPresentation = UUID()
+    @State private var librarySession: DYOfflineLibrarySession?
+    @State private var activeLibraryID: UUID?
     @State private var confirmDownload = false
     @State private var confirmStop = false
     @State private var confirmRemoval = false
@@ -80,8 +81,19 @@ struct DYOfflineDownloadScreen: View {
         .onChange(of: downloading) { _, active in
             if !active { confirmStop = false }
         }
-        .fullScreenCover(isPresented: $showLibrary, onDismiss: { DDPlayback.shared.endOfflineLibrary(libraryPresentation) }) {
-            DYOfflineLibraryScreen(interactionBridge: interactionBridge, presentation: libraryPresentation)
+        .dyHorizontalSlideCover(
+            item: $librarySession,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true,
+            onCoverChange: { active in
+                if !active, let id = activeLibraryID {
+                    activeLibraryID = nil
+                    DDPlayback.shared.endOfflineLibrary(id)
+                }
+            }
+        ) { session, _ in
+            DYOfflineLibraryScreen(interactionBridge: interactionBridge, presentation: session.id)
         }
         .alert("下载离线视频？", isPresented: $confirmDownload, presenting: requestedCount) { requested in
             Button("开始下载") {
@@ -108,7 +120,9 @@ struct DYOfflineDownloadScreen: View {
     private var libraryRow: some View {
         let savedCount = "\(DYFormat.count(downloads.savedCount)) 条"
         return Button {
-            showLibrary = true
+            let next = DYOfflineLibrarySession()
+            activeLibraryID = next.id
+            librarySession = next
         } label: {
             HStack(spacing: 8) {
                 Label {
@@ -229,4 +243,8 @@ struct DYOfflineDownloadScreen: View {
     private var playableDuration: String {
         DYOfflineDownloads.playableDurationText(downloads.totalPlayableDuration) ?? "—"
     }
+}
+
+private struct DYOfflineLibrarySession: Identifiable {
+    let id = UUID()
 }

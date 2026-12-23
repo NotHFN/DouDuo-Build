@@ -21,6 +21,9 @@ final class DYSearchSession: Identifiable {
     var users: DYSearchPager<DYSearchUser>?
     var lives: DYSearchPager<DYLiveRoom>?
     var videos: DYPagedModel?
+    /// 综合 / 视频结果页返回后用于标出「刚刚看过」与一键定位
+    var recentGeneralID: String?
+    var recentVideoID: String?
     /// 点搜索时正在看的视频：首词放进搜索框当暗字，全部词在搜索页「相关搜索」展示
     let context: DYAweme?
     var hint: String?

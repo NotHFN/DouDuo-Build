@@ -1673,6 +1673,7 @@ struct DYLiveFeed: View {
     @State private var showFollowLive = false
     /// 直播间里点了主播：打开原生主播主页
     @State private var liveAuthor: DYAweme.Author?
+    @State private var liveAuthorCoverID = UUID()
     /// 「发现更多」只放分类。关注开播走旁边的「关注直播」。
     @State private var showDiscover = false
     /// 关注主播头像条：默认收起，只显示「N 位正在直播」胶囊；点胶囊展开，选了主播或离开直播页就收起。
@@ -1958,7 +1959,7 @@ struct DYLiveFeed: View {
             model.invalidateFollowLive()
             Task { await model.loadFollowLive(bridge) }
         }
-        .onDisappear { dismissPreviewOverlays(); scrollEndTask?.cancel(); cancelFollowPick(); model.deactivate(); chat.close()
+        .onDisappear { dismissPreviewOverlays(); scrollEndTask?.cancel(); cancelFollowPick(); DDPlayback.shared.endOwnedCover(liveAuthorCoverID); model.deactivate(); chat.close()
             // 离开直播频道必须把方向还给系统：横屏是直播间自己的状态，别带回推荐页
             DYLiveOrientation.shared.followSystem()
         }
@@ -1985,15 +1986,14 @@ struct DYLiveFeed: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(item: $liveAuthor, onDismiss: { DDPlayback.shared.releaseCover() }) { author in
-            NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: author, onWeb: { url in
-                    liveAuthor = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onWeb(url) }
-                })
-            }
+        .dyHorizontalSlideCover(item: $liveAuthor, onCoverChange: { active in
             // 主页里可能点开作品播放：先把直播停住，关掉主页再接上
-            .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
+            if active { DDPlayback.shared.beginOwnedCover(liveAuthorCoverID) }
+            else { DDPlayback.shared.endOwnedCover(liveAuthorCoverID) }
+        }) { author, close in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: author, onWeb: onWeb, onAnimatedClose: close)
+            }
         }
         .sheet(isPresented: $showFollowLive) {
             DYFollowLiveSheet(bridge: bridge) { room in

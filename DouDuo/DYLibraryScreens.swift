@@ -519,6 +519,8 @@ struct DYPagedVideoScreen: View {
     @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @StateObject private var model: DYPagedModel
     @State private var open: DYListTarget?
+    @State private var recentID: String?
+    @State private var lastPlayback: DYListPlayback?
 
     init(bridge: DouyinBridge, title: String, onAuthor: @escaping (DYAweme) -> Void,
          fetch: @escaping (String) async throws -> (items: [DYAweme], cursor: String, hasMore: Bool)) {
@@ -532,7 +534,12 @@ struct DYPagedVideoScreen: View {
         NavigationStack {
             DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                    onLoadMore: { Task { await model.loadMore() } },
-                   onOpen: { i in open = DYListTarget(title: title, items: model.items, start: i, model: model) },
+                   onOpen: { i in
+                let target = DYListTarget(title: title, items: model.items, start: i, model: model)
+                lastPlayback = target.playback
+                open = target
+            },
+                   focusID: recentID,
                    onRefresh: { await model.refresh() })
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
@@ -544,7 +551,13 @@ struct DYPagedVideoScreen: View {
             item: $open,
             edgeWidth: swipeLeftProfile ? nil : 48,
             bottomExcludeHeight: 64,
-            disableSwipeBackInLandscape: true
+            disableSwipeBackInLandscape: true,
+            onCoverChange: { active in
+                if !active {
+                    if let id = lastPlayback?.currentID { recentID = id }
+                    lastPlayback = nil
+                }
+            }
         ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
                          loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor,

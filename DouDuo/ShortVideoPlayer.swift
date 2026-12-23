@@ -863,6 +863,7 @@ struct PlayerPage: View {
             DDScreenAwake.set(playbackID, awake: false)
             DYPlaybackVisibility.shared.report(playbackID, active: false, userPaused: false)
             DYVideoZoomState.set(false, owner: playbackID)
+            DYPlayerInteractionGuard.set(false, owner: playbackID)
             if playbackIsActive { DYLiveModel.log("DDB13 disappear \(id.suffix(6)) at=\(String(format: "%.2f", DDNowPlaying.time))") }
             DDNowPlaying.release(playbackID, whilePlaying: playbackIsActive)
             playbackIsActive = false
@@ -948,6 +949,7 @@ struct PlayerPage: View {
         view
         .onChange(of: rateBoost) { was, on in
             boost?.boosting = on
+            DYPlayerInteractionGuard.set(isActive && (on || seeking), owner: playbackID)
             if was, !on, lockedBoost, isActive, isPlaying { flashSpeedHint() }
         }
         // ⚠️ 不能在 current 的 setter 里直接推：setter 常在播放器时间回调里调，那个闭包捕获的是旧的 PlayerPage 副本，
@@ -968,9 +970,17 @@ struct PlayerPage: View {
             DYPlaybackVisibility.shared.report(playbackID, active: active, userPaused: userPaused)
             syncScreenAwake()
         }
-        .onChange(of: seeking) { _, _ in pushRailProgress() }
+        .onChange(of: seeking) { _, on in
+            DYPlayerInteractionGuard.set(isActive && (rateBoost || on), owner: playbackID)
+            pushRailProgress()
+        }
         .onChange(of: seekPreview) { _, _ in if seeking { pushRailProgress() } }
-        .onChange(of: isActive) { _, active in if !active, rateBoost { handleLongPress(false) } }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                DYPlayerInteractionGuard.set(false, owner: playbackID)
+                if rateBoost { handleLongPress(false) }
+            }
+        }
         .onChange(of: muted) { _, m in
             guard isActive else { return }
             seamAudio.setMuted(m || !DDAudioFloor.may(id))

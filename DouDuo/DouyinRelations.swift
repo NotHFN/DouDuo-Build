@@ -154,8 +154,10 @@ struct DYRelationsScreen: View {
     let uid: String
     let secUid: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dySlideCloseAction) private var slideClose
     @StateObject private var model: DYRelationModel
     @State private var open: DYRelationUser?
+    @State private var web: DYWebTarget?
     /// 只有看自己的粉丝列表时才给「移除粉丝」
     private let manageFollowers: Bool
     @State private var removing: DYRelationUser?
@@ -173,7 +175,9 @@ struct DYRelationsScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Button { dismiss() } label: {
+                Button {
+                    if let slideClose { slideClose() } else { dismiss() }
+                } label: {
                     Image(systemName: "chevron.left").font(.headline.weight(.semibold)).foregroundStyle(Color.primary)
                         .frame(width: 40, height: 40)
                 }
@@ -217,7 +221,7 @@ struct DYRelationsScreen: View {
             }
         }
         .background(Color.ddBackground.ignoresSafeArea())
-        .dyRightSwipeBack(enabled: open == nil) { dismiss() }
+        .dyRightSwipeBack(enabled: slideClose == nil && open == nil && web == nil) { dismiss() }
         .task { await model.loadMore() }
         .alert("移除这位粉丝？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("移除", role: .destructive) {
@@ -229,14 +233,18 @@ struct DYRelationsScreen: View {
         .alert("没移除成", isPresented: Binding(get: { removeMsg != nil }, set: { if !$0 { removeMsg = nil } })) {
             Button("好", role: .cancel) { removeMsg = nil }
         } message: { Text(removeMsg ?? "请稍后重试") }
-        .fullScreenCover(item: $open) { u in
+        .dyHorizontalSlideCover(item: $open) { u, close in
             NavigationStack {
                 DYAuthorScreen(bridge: bridge,
                                author: DYAweme.Author(name: u.name, avatar: u.avatar,
                                                       secUid: u.secUid.isEmpty ? nil : u.secUid,
                                                       uid: u.uid.isEmpty ? nil : u.uid),
-                               onWeb: { _ in })
+                               onWeb: { url in web = DYWebTarget(url: url) },
+                               onAnimatedClose: close)
             }
+        }
+        .fullScreenCover(item: $web) { t in
+            DouyinWebScreen(start: t.url)
         }
     }
 

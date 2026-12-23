@@ -1100,9 +1100,9 @@ struct DYMessagesScreen: View {
                 DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat)
             }
         }
-        .sheet(item: $chatAuthor) { author in
+        .dyHorizontalSlideCover(item: $chatAuthor) { author, close in
             NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: author, onWeb: onWeb)
+                DYAuthorScreen(bridge: bridge, author: author, onWeb: onWeb, onAnimatedClose: close)
             }
         }
         .task {
@@ -2735,6 +2735,7 @@ struct DYNoticeListScreen: View {
     @State private var replied: Set<String> = []
     /// 点赞名单（赞通知「等 N 人」）
     @State private var diggList: String?
+    @State private var pendingDiggAuthor: DYAweme.Author?
     @State private var approved: Set<String> = []
     @State private var toast: String?
     @FocusState private var replyFocused: Bool
@@ -2787,15 +2788,18 @@ struct DYNoticeListScreen: View {
             activationGeneration += 1
             if !active { replyFocused = false }
         }
-        .sheet(item: $author) { a in
+        .dyHorizontalSlideCover(item: $author) { a, close in
             NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: a, onWeb: onWeb)
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: onWeb, onAnimatedClose: close)
             }
-            .presentationDetents([.medium, .large])
-            .presentationBackground(Color.ddBackground)
         }
-        .sheet(item: Binding(get: { diggList.map { DYMoveRequest(ids: [$0]) } }, set: { diggList = $0?.ids.first })) { r in
-            DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in diggList = nil; author = a }
+        .sheet(item: Binding(get: { diggList.map { DYMoveRequest(ids: [$0]) } }, set: { diggList = $0?.ids.first }), onDismiss: {
+            if let a = pendingDiggAuthor {
+                pendingDiggAuthor = nil
+                author = a
+            }
+        }) { r in
+            DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in pendingDiggAuthor = a; diggList = nil }
         }
         .dyHorizontalSlideCover(
             item: $player,
@@ -2804,8 +2808,8 @@ struct DYNoticeListScreen: View {
             disableSwipeBackInLandscape: true
         ) { p, close in
             DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc, items: [p.item], start: 0,
-                         onAuthor: { item in close { author = item.author } }, commentFocus: p.focus, hardStopOnDismiss: true,
-                         onAnimatedClose: close)
+                         onAuthor: { _ in }, commentFocus: p.focus, hardStopOnDismiss: true,
+                         presentsAuthor: true, onAnimatedClose: close)
         }
         .safeAreaInset(edge: .bottom) { if replying != nil { replyBar.padding(.bottom, replyKeyboardInset) } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in

@@ -654,6 +654,7 @@ struct DYOfflineLibraryScreen: View {
     let interactionBridge: DouyinBridge?
     let presentation: UUID
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dySlideCloseAction) private var slideClose
     @State private var fallbackBridge: DouyinBridge?
     @State private var playback: DYListPlayback?
     @State private var initialized = false
@@ -675,7 +676,9 @@ struct DYOfflineLibraryScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Color.black.ignoresSafeArea() }
                 .overlay(alignment: .topLeading) {
-                    Button("关闭离线视频", systemImage: "xmark") { dismiss() }
+                    Button("关闭离线视频", systemImage: "xmark") {
+                        if let slideClose { slideClose() } else { dismiss() }
+                    }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
                         .frame(width: 44, height: 44)

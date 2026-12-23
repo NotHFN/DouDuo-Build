@@ -79,6 +79,83 @@ struct DYGalleryPageReporter: UIViewRepresentable {
     }
 }
 
+/// 播放器瞬间交互护栏（长按 2× 倍速 / 横滑或拖进度条快进）：
+/// 仅在手指按住交互期间生效，按 `playbackID` 隔离并在失活/拆页时清理，防止外层滑退容器抢手势或误退出。
+@MainActor
+enum DYPlayerInteractionGuard {
+    private static var activeOwners: Set<UUID> = []
+    static var isActive: Bool { !activeOwners.isEmpty }
+    static func set(_ active: Bool, owner: UUID) {
+        if active { activeOwners.insert(owner) }
+        else { activeOwners.remove(owner) }
+    }
+}
+
+/// 容器作用域内的非弹窗浮层护栏（如列表播放器中的侧栏评论、横屏叠放评论、分屏搜索）：
+/// 仅阻断直接包裹该浮层的滑退容器，不影响在其上方新弹出的博主主页或视频页滑退。
+@MainActor
+enum DYSlideBackOverlayGuard {
+    private struct Entry {
+        weak var view: UIView?
+    }
+    private static var entries: [UUID: Entry] = [:]
+
+    static func update(owner: UUID, view: UIView?, blocked: Bool) {
+        entries = entries.filter { $0.value.view != nil }
+        if blocked, let view {
+            entries[owner] = Entry(view: view)
+        } else {
+            entries.removeValue(forKey: owner)
+        }
+    }
+
+    static func clear(owner: UUID) {
+        entries.removeValue(forKey: owner)
+    }
+
+    static func isBlocked(inside container: UIView) -> Bool {
+        for entry in entries.values {
+            if let v = entry.view, v.isDescendant(of: container), !v.isHidden, v.window != nil {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+/// 挂在非弹窗浮层宿主内部，向 `DYSlideBackOverlayGuard` 上报当前容器是否应暂禁右滑返回。
+struct DYSlideBackBlockReporter: UIViewRepresentable {
+    let owner: UUID
+    let blocked: Bool
+
+    func makeUIView(context: Context) -> AnchorView {
+        let v = AnchorView()
+        v.isUserInteractionEnabled = false
+        v.owner = owner
+        return v
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.owner = owner
+        view.blocked = blocked
+        DYSlideBackOverlayGuard.update(owner: owner, view: view, blocked: blocked && view.window != nil)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: ()) {
+        DYSlideBackOverlayGuard.clear(owner: view.owner)
+    }
+
+    final class AnchorView: UIView {
+        var owner = UUID()
+        var blocked = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            DYSlideBackOverlayGuard.update(owner: owner, view: self, blocked: blocked && window != nil)
+        }
+    }
+}
+
 /// 左缘右滑返回上一层：通过 UIKit 手势按起手方向仲裁（仅在最左 stripWidth 内且明显向右横滑时才接管），
 /// 竖滑与点击 100% 透传，不再用透明 SwiftUI 挡板吃掉左侧首列作品的滚动与点击。
 struct DYEdgeBackStrip: ViewModifier {
@@ -592,6 +669,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
+              !DYPlayerInteractionGuard.isActive,
+              !DYSlideBackOverlayGuard.isBlocked(inside: pageContainer),
               let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1 else { return false }
         let refView = view ?? pg.view
         guard let refView else { return false }
@@ -619,6 +698,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
+              !DYPlayerInteractionGuard.isActive,
+              !DYSlideBackOverlayGuard.isBlocked(inside: pageContainer),
               let otherPan = other as? UIPanGestureRecognizer,
               otherPan.minimumNumberOfTouches <= 1 else { return false }
         let galleryPage = DYGalleryPageState.activePage(inside: pageContainer)
@@ -747,9 +828,10 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard enabled, !DYVideoZoomState.isZoomed,
+            guard enabled, !DYVideoZoomState.isZoomed, !DYPlayerInteractionGuard.isActive,
                   let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1,
                   let v = pg.view else { return false }
+            if let host, DYSlideBackOverlayGuard.isBlocked(inside: host) { return false }
             if let edgeWidth {
                 let startX = pg.location(in: v).x - pg.translation(in: v).x
                 guard startX <= edgeWidth else { return false }
@@ -768,6 +850,8 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard enabled, let host,
                   !DYVideoZoomState.isZoomed,
+                  !DYPlayerInteractionGuard.isActive,
+                  !DYSlideBackOverlayGuard.isBlocked(inside: host),
                   let otherPan = other as? UIPanGestureRecognizer,
                   otherPan.minimumNumberOfTouches <= 1 else { return false }
             var touchX: CGFloat? = nil

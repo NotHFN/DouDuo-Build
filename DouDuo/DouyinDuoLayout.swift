@@ -1022,6 +1022,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
     @State private var openedCommentsManually = false
     @State private var bookFoldComments = false
     @State private var cleanScreen = false
+    @State private var slideBlockID = UUID()
     var focus: DYCommentFocus? = nil
     var onBack: () -> Void
     var backIdentifier = "douyin.list.back"
@@ -1122,6 +1123,12 @@ struct DYCommentPlayerLayout<Video: View>: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .background(Color.ddBackground.ignoresSafeArea())
+            .background(
+                DYSlideBackBlockReporter(owner: slideBlockID,
+                                         blocked: showsComments || (layout.showsPane && !layout.resident) || placement != nil)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
             .overlayPreferenceValue(DYActiveVideoActionsKey.self) { actions in
                 if #available(iOS 27.1, *), usesClassicLayout {
                     DYNativeVideoActions(actions: showsComments || layout.showsPane ? nil : actions,

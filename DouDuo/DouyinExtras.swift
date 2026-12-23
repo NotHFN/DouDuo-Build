@@ -1429,9 +1429,11 @@ struct DYGrid: View {
     /// 向上滚动超过头部区域时回调（用于顶栏显示紧凑标题）
     var onHeaderHidden: ((Bool) -> Void)? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
-    @State private var focusVisible = false
+    @State private var visibleIDs: Set<String> = []
     @State private var userScrolled = false
     @State private var headerHeight: CGFloat = 0
+
+    private var focusVisible: Bool { focusID.map { visibleIDs.contains($0) } ?? false }
 
     @ViewBuilder
     private func gridButton(_ i: Int, _ a: DYAweme) -> some View {
@@ -1454,8 +1456,8 @@ struct DYGrid: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("douyin.grid.item.\(a.id)")
             .id(a.id)
-            .onAppear { if a.id == focusID { focusVisible = true } }
-            .onDisappear { if a.id == focusID { focusVisible = false } }
+            .onAppear { visibleIDs.insert(a.id) }
+            .onDisappear { visibleIDs.remove(a.id) }
         if selection == nil, let onRemove, let removeTitle {
             button.contextMenu {
                 Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
@@ -1711,6 +1713,7 @@ final class DYListPlayback {
 struct DYListPlayer: View {
     @State private var searchSession: DYSearchSession?
     @State private var searchIsSplit = false
+    @State private var splitSearchBlockID = UUID()
     let bridge: DouyinBridge
     let title: String
     @State private var playback: DYListPlayback
@@ -1817,6 +1820,11 @@ struct DYListPlayer: View {
         #endif
         .modifier(DYSearchPresentation(bridge: bridge, session: $searchSession, isSplit: $searchIsSplit,
                                       onOpen: { showComments = false }))
+        .background(
+            DYSlideBackBlockReporter(owner: splitSearchBlockID, blocked: searchSession != nil && searchIsSplit)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
         .onChange(of: showComments) { _, shown in if shown { searchSession = nil } }
         // Full-screen works own their chrome; do not inherit the author split
         // pane's hidden rail or the home page's pinned header.
@@ -1842,7 +1850,6 @@ struct DYListPlayer: View {
                 return
             }
             preloader.update(playback.items, current: i)
-            noteItemsWatched(playback.items)
             // 不再预解首帧：界面已不用首帧图顶替，省 CPU 和解码
             loadOlderIfNeeded(around: i)
             if i >= playback.items.count - 4, let loadMore, !playback.loadingMore {
@@ -1994,7 +2001,7 @@ struct DYListPlayer: View {
     /// 这个播放器里的视频（搜索结果、作者作品等）不是推荐流的「待看」：缓存入库时就记成已看，
     /// 下次启动不会被当成秒开池塞回推荐。
     private func noteItemsWatched(_ list: [DYAweme]) {
-        guard !offlineLibrary else { return }
+        guard !offlineLibrary, !list.isEmpty else { return }
         let ids = list.map(\.id)
         Task { await DYVideoCache.shared.markListWatched(ids) }
     }
@@ -2005,6 +2012,7 @@ struct DYListPlayer: View {
         Task {
             let older = await loadOlder()
             playback.mergeIncoming(older, prepend: true)
+            noteItemsWatched(older)
             playback.loadingOlder = false
         }
     }
@@ -2022,6 +2030,7 @@ struct DYListPlayer: View {
         Task {
             let more = await loadMore()
             playback.mergeIncoming(more, prepend: false)
+            noteItemsWatched(more)
             playback.loadingMore = false
             if let j = playback.items.firstIndex(where: { $0.id == id }), j + 1 < playback.items.count {
                 advance(from: id, to: playback.items[j + 1].id)
@@ -2395,6 +2404,7 @@ struct DYSearchScreen: View {
     @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @State private var state: DYSearchSession
     @State private var open: DYListTarget?
+    @State private var lastOpenSearch: (tab: DYSearchTab, playback: DYListPlayback)?
     @State private var web: DYWebTarget?
 
     init(bridge: DouyinBridge, onAuthor: @escaping (DYAweme) -> Void, initialQuery: String = "",
@@ -2566,7 +2576,16 @@ struct DYSearchScreen: View {
             bottomExcludeHeight: 64,
             disableSwipeBackInLandscape: true,
             onCoverChange: { active in
-                if !active { state.presentsVideo = web != nil }
+                if !active {
+                    if let ctx = lastOpenSearch {
+                        if let id = ctx.playback.currentID {
+                            if ctx.tab == .video { state.recentVideoID = id }
+                            else if ctx.tab == .general { state.recentGeneralID = id }
+                        }
+                        lastOpenSearch = nil
+                    }
+                    state.presentsVideo = web != nil
+                }
             }
         ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
@@ -2602,7 +2621,7 @@ struct DYSearchScreen: View {
             }
         case .video:
             if let model = state.videos {
-                DYSearchResults(model: model, onOpen: { i in openVideo(model, i) }, onRetry: onRetry, onWeb: openWebSearch)
+                DYSearchResults(model: model, focusID: state.recentVideoID, onOpen: { i in openVideo(model, i) }, onRetry: onRetry, onWeb: openWebSearch)
             }
         case .user:
             if let pager = state.users {
@@ -2630,14 +2649,16 @@ struct DYSearchScreen: View {
                     .accessibilityIdentifier("douyin.search.general.user")
                 Divider().opacity(0.3)
             }
-            DYSearchResults(model: model, onOpen: { i in openVideo(model, i) },
+            DYSearchResults(model: model, focusID: state.recentGeneralID, onOpen: { i in openVideo(model, i) },
                             onRetry: { retryCurrentTab(reloadBridge: true) }, onWeb: openWebSearch)
         }
     }
 
     private func openVideo(_ model: DYPagedModel, _ i: Int) {
         state.presentsVideo = true
-        open = DYListTarget(title: "搜索：\(state.keyword)", items: model.items, start: i, model: model)
+        let target = DYListTarget(title: "搜索：\(state.keyword)", items: model.items, start: i, model: model)
+        lastOpenSearch = (state.tab, target.playback)
+        open = target
     }
 
     /// 实际发给抖音的关键词：选了细分词就是「关键词 细分词」（官方点胶囊也是这样拼）
@@ -2658,6 +2679,8 @@ struct DYSearchScreen: View {
         state.chip = c
         // 细分词只影响综合 / 视频；用户、直播按原关键词
         state.videos = nil
+        state.recentGeneralID = nil
+        state.recentVideoID = nil
         startGeneral(keepGuide: true)
         if state.tab == .video { prepareTab(.video) }
     }
@@ -2780,6 +2803,8 @@ struct DYSearchScreen: View {
         state.videos = nil
         state.users = nil
         state.lives = nil
+        state.recentGeneralID = nil
+        state.recentVideoID = nil
         DYSearchLastStatus.code = nil
         if !tabs.contains(state.tab) { state.tab = .general }
         startGeneral(keepGuide: false)
@@ -2841,12 +2866,13 @@ enum DYSearchAuthorStub {
 
 private struct DYSearchResults: View {
     @ObservedObject var model: DYPagedModel
+    var focusID: String? = nil
     let onOpen: (Int) -> Void
     var onRetry: (() -> Void)? = nil
     var onWeb: (() -> Void)? = nil
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
-               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, loadOnlyOnUserScroll: true,
+               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, focusID: focusID, loadOnlyOnUserScroll: true,
                onRetry: onRetry, onWeb: onWeb)
     }
 }
@@ -2917,6 +2943,8 @@ struct DYMineScreen: View {
     @State private var models: [DYListKind: DYPagedModel] = DYMineScreen.cachedModels
     @State private var likeResyncTask: Task<Void, Never>?
     @State private var open: DYListTarget?
+    @State private var recentByKind: [DYListKind: String] = [:]
+    @State private var lastOpenMine: (kind: DYListKind, playback: DYListPlayback)?
     @State private var relations: DYRelationsTarget?
     @State private var manageMsg: String?
     @State private var confirmClearHistory = false
@@ -2982,7 +3010,7 @@ struct DYMineScreen: View {
     private func accountChanged(showLoginAfter: Bool = false) async {
         cancelLikeResync()
         DYLikeSyncCenter.shared.reset(reason: "accountChanged")
-        user = nil; userErr = nil; models = [:]
+        user = nil; userErr = nil; models = [:]; recentByKind = [:]
         Self.cachedUser = nil; Self.cachedModels = [:]
         bridge.reload()
         onLogin()   // 外层刷新推荐流
@@ -3142,11 +3170,14 @@ struct DYMineScreen: View {
                 DYMineList(model: m, showsPlayCount: kind.isWorks,
                            removeTitle: kind == .later ? "移出稍后再看" : nil,
                            onRemove: kind == .later ? { a in Task { await removeLater(a, from: m) } } : nil,
+                           focusID: recentByKind[kind],
                            onRefresh: { await pullRefresh(m) },
                            selection: managing && kind.supportsBatch ? $picked : nil,
                            header: AnyView(mineProfileHeader),
                            pinnedHeader: AnyView(mineTabHeader(opaque: true))) { i in
-                    open = DYListTarget(title: kind.title, items: m.items, start: i, model: m)
+                    let target = DYListTarget(title: kind.title, items: m.items, start: i, model: m)
+                    lastOpenMine = (kind, target.playback)
+                    open = target
                 }
                 .id(kind)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -3239,13 +3270,19 @@ struct DYMineScreen: View {
             item: $open,
             edgeWidth: swipeLeftProfile ? nil : 48,
             bottomExcludeHeight: 64,
-            disableSwipeBackInLandscape: true
+            disableSwipeBackInLandscape: true,
+            onCoverChange: { active in
+                if !active, let ctx = lastOpenMine {
+                    if let id = ctx.playback.currentID { recentByKind[ctx.kind] = id }
+                    lastOpenMine = nil
+                }
+            }
         ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
                          loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor,
                          presentsAuthor: true, onAnimatedClose: close)
         }
-        .fullScreenCover(item: $relations) { t in
+        .dyHorizontalSlideCover(item: $relations) { t, _ in
             DYRelationsScreen(bridge: bridge, kind: t.kind, uid: t.user.uid, secUid: t.user.secUid, manageFollowers: true)
         }
         .fullScreenCover(isPresented: $showUpload, onDismiss: {
@@ -3343,6 +3380,7 @@ struct DYMineScreen: View {
             switch try await bridge.clearHistory() {
             case .ok:
                 manageMsg = nil
+                recentByKind[.history] = nil
                 if let m = models[.history] { m.reset(); await m.loadMore() }
             case .notLoggedIn: manageMsg = "抖音未登录"
             case .failed(let why): manageMsg = "没清掉：" + why
@@ -3486,6 +3524,7 @@ private struct DYMineList: View {
     var showsPlayCount = false
     var removeTitle: String? = nil
     var onRemove: ((DYAweme) -> Void)? = nil
+    var focusID: String? = nil
     var onRefresh: (() async -> Void)? = nil
     var selection: Binding<Set<String>>? = nil
     var header: AnyView? = nil
@@ -3494,7 +3533,7 @@ private struct DYMineList: View {
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, showsPlayCount: showsPlayCount,
-               removeTitle: removeTitle, onRemove: onRemove, onRefresh: onRefresh, selection: selection,
+               removeTitle: removeTitle, onRemove: onRemove, focusID: focusID, onRefresh: onRefresh, selection: selection,
                header: header, pinnedHeader: pinnedHeader)
     }
 }
@@ -3689,6 +3728,7 @@ struct DYAuthorScreen: View {
     @State private var blockBusy = false
     @State private var confirmBlock = false
     @State private var player: DYAuthorPlay?
+    @State private var lastWorkPlayback: DYListPlayback?
     @State private var avatarPhoto: DYPhotoViewerTarget?
     @State private var compactTitle = false
     @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
@@ -3778,7 +3818,9 @@ struct DYAuthorScreen: View {
             DYGrid(items: posts, hasMore: hasMore, loading: loading || (!postsLoaded && hasMore && postErr == nil),
                    error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
                 onWorkPresentationChange?(true)
-                player = DYAuthorPlay(playback: DYListPlayback(items: posts, start: i))
+                let playback = DYListPlayback(items: posts, start: i)
+                lastWorkPlayback = playback
+                player = DYAuthorPlay(playback: playback)
             }, focusID: recentID, onRefresh: { await refreshAuthor() }, onSimpleRetry: { retryPosts() },
                header: AnyView(authorHeader), gridIdentifier: "douyin.author.works", onHeaderHidden: { hidden in
                 guard compactTitle != hidden else { return }
@@ -3836,8 +3878,9 @@ struct DYAuthorScreen: View {
             onCoverChange: { active in
                 onWorkPresentationChange?(active)
                 if !active {
-                    // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条
-                    let last = DDNowPlaying.id
+                    // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条（图文同样生效）
+                    let last = lastWorkPlayback?.currentID ?? DDNowPlaying.id
+                    lastWorkPlayback = nil
                     if !last.isEmpty, posts.contains(where: { $0.id == last }) { recentID = last }
                 }
             }
