@@ -16,18 +16,27 @@
       "bundleIdentifier": "me.rrmm.douduo.custom",
       "developerName": "NotHFN",
       "subtitle": "自用定制版抖音客户端（未签名 IPA）",
-      "localizedDescription": "基于 81199000/DouDuo（GPL-3.0）构建的自用定制版，支持与官方版双开共存。\n\n最新版本说明（3.1.1.9）：\n3.1.1.9 (r9) 更新：\n- 历史/收藏/喜欢/搜索/收藏夹/合集/私信/通知/离线视频与各处博主主页统一 1:1 跟手右滑返回\n- 修复关注/粉丝→博主主页「网页版」按钮失效，修复互动通知→视频→博主主页丢失原视频\n- 补齐长按 2× 倍速、拖动快进及侧栏评论/分屏搜索期间的防误滑退保护\n- 观看历史、收藏、喜欢、稍后再看、搜索结果、收藏夹、合集全部接入「刚刚看过」标识与一键定位\n- 优化列表播放缓存登记改为首次+翻页增量更新\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
+      "localizedDescription": "基于 81199000/DouDuo（GPL-3.0）构建的自用定制版，支持与官方版双开共存。\n\n最新版本说明（3.1.1.10）：\n3.1.1.10 (r10) 稳定性更新：\n- 修复消息/我的视频中嵌套打开博主主页或设置时原视频可能继续出声的问题\n- 滑退容器补齐主题与 Duo 折叠屏环境值实时透传\n- 长按 2× 倍速与拖动快进防误滑退改为容器作用域，并补齐控制中心/切页中断清理\n- 优化全列表「刚刚看过」可见性追踪，消除长列表滚动期间多余重绘\n- 统一列表播放器无障碍返回手势走横向滑退关闭\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
       "iconURL": "https://nothfn.github.io/DouDuo-Build/app-icon.png",
       "tintColor": "FE2C55",
       "category": "entertainment",
-      "version": "3.1.1.9",
-      "buildVersion": "160.9",
-      "versionDate": "2026-12-23T04:14:17Z",
-      "versionDescription": "3.1.1.9 (r9) 更新：\n- 历史/收藏/喜欢/搜索/收藏夹/合集/私信/通知/离线视频与各处博主主页统一 1:1 跟手右滑返回\n- 修复关注/粉丝→博主主页「网页版」按钮失效，修复互动通知→视频→博主主页丢失原视频\n- 补齐长按 2× 倍速、拖动快进及侧栏评论/分屏搜索期间的防误滑退保护\n- 观看历史、收藏、喜欢、稍后再看、搜索结果、收藏夹、合集全部接入「刚刚看过」标识与一键定位\n- 优化列表播放缓存登记改为首次+翻页增量更新\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
-      "downloadURL": "https://github.com/NotHFN/DouDuo-Build/releases/download/v3.1.1.9-r9/DouDuo-3.1.1.9-build160.9-unsigned.ipa",
-      "size": 24745930,
+      "version": "3.1.1.10",
+      "buildVersion": "160.10",
+      "versionDate": "2026-12-23T09:35:46Z",
+      "versionDescription": "3.1.1.10 (r10) 稳定性更新：\n- 修复消息/我的视频中嵌套打开博主主页或设置时原视频可能继续出声的问题\n- 滑退容器补齐主题与 Duo 折叠屏环境值实时透传\n- 长按 2× 倍速与拖动快进防误滑退改为容器作用域，并补齐控制中心/切页中断清理\n- 优化全列表「刚刚看过」可见性追踪，消除长列表滚动期间多余重绘\n- 统一列表播放器无障碍返回手势走横向滑退关闭\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
+      "downloadURL": "https://github.com/NotHFN/DouDuo-Build/releases/download/v3.1.1.10-r10/DouDuo-3.1.1.10-build160.10-unsigned.ipa",
+      "size": 24759751,
       "minOSVersion": "26.0",
       "versions": [
+        {
+          "version": "3.1.1.10",
+          "buildVersion": "160.10",
+          "date": "2026-12-23T09:35:46Z",
+          "localizedDescription": "3.1.1.10 (r10) 稳定性更新：\n- 修复消息/我的视频中嵌套打开博主主页或设置时原视频可能继续出声的问题\n- 滑退容器补齐主题与 Duo 折叠屏环境值实时透传\n- 长按 2× 倍速与拖动快进防误滑退改为容器作用域，并补齐控制中心/切页中断清理\n- 优化全列表「刚刚看过」可见性追踪，消除长列表滚动期间多余重绘\n- 统一列表播放器无障碍返回手势走横向滑退关闭\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
+          "downloadURL": "https://github.com/NotHFN/DouDuo-Build/releases/download/v3.1.1.10-r10/DouDuo-3.1.1.10-build160.10-unsigned.ipa",
+          "size": 24759751,
+          "minOSVersion": "26.0"
+        },
         {
           "version": "3.1.1.9",
           "buildVersion": "160.9",
@@ -107,15 +116,6 @@
           "localizedDescription": "定制改动：\n- feat(custom): 加宽左缘右滑返回至 32pt 并新增右缘左滑进入作者主页 (5b08979)\n- feat(custom): 视频弹幕解析并显示点赞数 (38f7f68)\n- feat(custom): 视频支持双指自由放大（1×–4×）、双指拖动平移与松手保持 (4b2a1f9)\n- feat(custom): 视频内打开搜索页时展示相关搜索列表并补齐关注页上下文 (ad3d6db)\n- feat(custom): 概念模式独立视频页统一右侧栏并补齐右下返回与更多（含旋转） (ac69d1a)\n- fix(custom): 概念/简洁模式与横屏下视频弹幕上移至顶部安全区下方 (31c8e7f)\n- feat(custom): 视频简介 @ 提及支持点击跳转用户主页 (b973ede)\n- fix(custom): 为 ShortVideoPlayer.playerBody 补上 return (78673d7)\n- fix(custom): 拆分 ShortVideoPlayer.playerBody 避免 body modifier 链超限 (48fc074)\n- fix(custom): 抽离 dySeekVideo 处理避免 body 类型推断超时并消除 Text+Text 告警 (6dc89b1)\n- feat(custom): 评论区视频进度时间戳支持点击跳转 (aba84cc)\n- fix(custom): 直播预览态隐藏悬浮旋转按钮，进房后再显示 (a845f97)\n- feat(custom): 视频下载改为流式落盘并补充备用地址兜底 (3848984)\n- feat(custom): 评论区正文 @ 提及支持点击跳转用户主页 (7e95a77)\n- feat(custom): 倍速改为直选并补齐概念模式横屏与独立视频页倍速入口 (859068d)\n- feat(custom): 概念模式新增右侧栏缩放比例与贴边开关 (7e6d185)\n- fix(custom): 为 danmakuStream 内嵌 playheadMs 补齐 @MainActor 标注 (fd6a02f)\n- fix(custom): 修复长视频弹幕中途停止拉取，改为随播放进度按需续拉 (0c96871)\n- feat(custom): 「我的」页资料随列表滚动且标签栏吸顶，并优化作者页间距与顶栏过渡 (d99a59c)\n- feat(custom): 博主主页资料随作品列表滚动，上滑后顶栏显示紧凑昵称 (63f99f1)\n- ci(custom): 新增每日定时检测上游新版本并提 Issue 提醒 (950f2df)\n- ci(custom): 修复 source.json 重复文案并跳过 Homebrew 自动更新 (1d90618)\n- chore(custom): 更新提示改指上游 Releases 并隐藏上游反馈入口 (e5b0236)\n- fix(custom): 补齐长驻 WKWebView 进程被回收后的自动重载 (9a40fed)\n- feat(custom): 搜索失败页区分超时并支持重试与网页版打开 (d920c84)\n- ci(custom): 编译成功后自动发布 Release 与 source.json 软件源 (c95cb78)\n- feat(custom): 评论区底部面板支持全屏展开与手势收起 (683b1aa)\n- chore(custom): 改用独立 Bundle ID 与显示名以支持双开共存 (598374f)\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
           "downloadURL": "https://github.com/NotHFN/DouDuo/releases/download/v3.0.4.15-r15/DouDuo-3.0.4.15-build156.15-unsigned.ipa",
           "size": 22947140,
-          "minOSVersion": "26.0"
-        },
-        {
-          "version": "3.0.4.14",
-          "buildVersion": "156.14",
-          "date": "2026-12-18T05:13:08Z",
-          "localizedDescription": "定制改动：\n- feat(custom): 视频内打开搜索页时展示相关搜索列表并补齐关注页上下文 (ad3d6db)\n- feat(custom): 概念模式独立视频页统一右侧栏并补齐右下返回与更多（含旋转） (ac69d1a)\n- fix(custom): 概念/简洁模式与横屏下视频弹幕上移至顶部安全区下方 (31c8e7f)\n- feat(custom): 视频简介 @ 提及支持点击跳转用户主页 (b973ede)\n- fix(custom): 为 ShortVideoPlayer.playerBody 补上 return (78673d7)\n- fix(custom): 拆分 ShortVideoPlayer.playerBody 避免 body modifier 链超限 (48fc074)\n- fix(custom): 抽离 dySeekVideo 处理避免 body 类型推断超时并消除 Text+Text 告警 (6dc89b1)\n- feat(custom): 评论区视频进度时间戳支持点击跳转 (aba84cc)\n- fix(custom): 直播预览态隐藏悬浮旋转按钮，进房后再显示 (a845f97)\n- feat(custom): 视频下载改为流式落盘并补充备用地址兜底 (3848984)\n- feat(custom): 评论区正文 @ 提及支持点击跳转用户主页 (7e95a77)\n- feat(custom): 倍速改为直选并补齐概念模式横屏与独立视频页倍速入口 (859068d)\n- feat(custom): 概念模式新增右侧栏缩放比例与贴边开关 (7e6d185)\n- fix(custom): 为 danmakuStream 内嵌 playheadMs 补齐 @MainActor 标注 (fd6a02f)\n- fix(custom): 修复长视频弹幕中途停止拉取，改为随播放进度按需续拉 (0c96871)\n- feat(custom): 「我的」页资料随列表滚动且标签栏吸顶，并优化作者页间距与顶栏过渡 (d99a59c)\n- feat(custom): 博主主页资料随作品列表滚动，上滑后顶栏显示紧凑昵称 (63f99f1)\n- ci(custom): 新增每日定时检测上游新版本并提 Issue 提醒 (950f2df)\n- ci(custom): 修复 source.json 重复文案并跳过 Homebrew 自动更新 (1d90618)\n- chore(custom): 更新提示改指上游 Releases 并隐藏上游反馈入口 (e5b0236)\n- fix(custom): 补齐长驻 WKWebView 进程被回收后的自动重载 (9a40fed)\n- feat(custom): 搜索失败页区分超时并支持重试与网页版打开 (d920c84)\n- ci(custom): 编译成功后自动发布 Release 与 source.json 软件源 (c95cb78)\n- feat(custom): 评论区底部面板支持全屏展开与手势收起 (683b1aa)\n- chore(custom): 改用独立 Bundle ID 与显示名以支持双开共存 (598374f)\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
-          "downloadURL": "https://github.com/NotHFN/DouDuo/releases/download/v3.0.4.14-r14/DouDuo-3.0.4.14-build156.14-unsigned.ipa",
-          "size": 22933566,
           "minOSVersion": "26.0"
         }
       ],
