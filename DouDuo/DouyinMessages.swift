@@ -707,6 +707,7 @@ struct DYMessagesScreen: View {
     @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
     @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     /// 设置「胶囊靠左」：信息 / 我的页的胶囊和内容留白跟着换边（TikTok 概念版不参与）
     private var conceptCapsuleLeft: Bool { capsuleLeftSetting && chromeModeRaw == DDChromeMode.conceptRail.rawValue }
     /// 设置「胶囊靠左」：简洁 / 极简的侧栏换到左边（概念模式另走 conceptCapsuleLeft）
@@ -1084,12 +1085,17 @@ struct DYMessagesScreen: View {
             }
         }
         .dyPhotoViewer($photo)
-        .fullScreenCover(item: $videoPlay) { p in
+        .dyHorizontalSlideCover(
+            item: $videoPlay,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true
+        ) { p, close in
             // 信息里点开的分享视频：一关掉就把它的声音彻底收掉（见 DYListPlayer.hardStopOnDismiss）
             if p.items.isEmpty {
                 DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc,
                              items: [p.item], start: 0, onAuthor: { _ in }, hardStopOnDismiss: true,
-                             presentsAuthor: true)
+                             presentsAuthor: true, onAnimatedClose: close)
             } else {
                 DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat)
             }
@@ -2702,6 +2708,7 @@ struct DYNoticeListScreen: View {
     var topInset: CGFloat = 0
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @ObservedObject private var emojiStore = DYEmojiStore.shared
 
     @State private var group: DYNoticeGroup
@@ -2790,9 +2797,15 @@ struct DYNoticeListScreen: View {
         .sheet(item: Binding(get: { diggList.map { DYMoveRequest(ids: [$0]) } }, set: { diggList = $0?.ids.first })) { r in
             DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in diggList = nil; author = a }
         }
-        .fullScreenCover(item: $player) { p in
+        .dyHorizontalSlideCover(
+            item: $player,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true
+        ) { p, close in
             DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc, items: [p.item], start: 0,
-                         onAuthor: { author = $0.author }, commentFocus: p.focus, hardStopOnDismiss: true)
+                         onAuthor: { item in close { author = item.author } }, commentFocus: p.focus, hardStopOnDismiss: true,
+                         onAnimatedClose: close)
         }
         .safeAreaInset(edge: .bottom) { if replying != nil { replyBar.padding(.bottom, replyKeyboardInset) } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in

@@ -115,6 +115,18 @@ struct DYSlideCloseAction {
     func callAsFunction(afterDismiss: (() -> Void)? = nil) { run(afterDismiss) }
 }
 
+private struct DYSlideCloseActionKey: EnvironmentKey {
+    static let defaultValue: DYSlideCloseAction? = nil
+}
+
+extension EnvironmentValues {
+    /// 由外层 `dyHorizontalSlideCover` 自动注入，供内层 `DYListPlayer` / `DYPagedVideoScreen` 统一走横向跟手关闭。
+    var dySlideCloseAction: DYSlideCloseAction? {
+        get { self[DYSlideCloseActionKey.self] }
+        set { self[DYSlideCloseActionKey.self] = newValue }
+    }
+}
+
 extension View {
     /// 左缘右滑返回上一层（`enabled = false` 时不挂感应带，不占左缘）。
     func dyEdgeBack(enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
@@ -266,6 +278,7 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
                             beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
                         }) { close in
                             content(activeSession.item, close)
+                                .environment(\.dySlideCloseAction, close)
                         }
                         .id(activeSession.id)
                         .ignoresSafeArea()

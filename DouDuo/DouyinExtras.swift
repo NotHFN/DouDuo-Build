@@ -1722,6 +1722,7 @@ struct DYListPlayer: View {
     let onAuthor: (DYAweme) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var vSize
+    @Environment(\.dySlideCloseAction) private var envSlideClose
     @State private var preloader = DYPreloader()
     @State private var showComments = false
     @State private var toast: String?
@@ -1775,8 +1776,10 @@ struct DYListPlayer: View {
         self.onAuthor = onAuthor
     }
 
+    private var effectiveAnimatedClose: DYSlideCloseAction? { onAnimatedClose ?? envSlideClose }
+
     private func closePlayer() {
-        if let onAnimatedClose { onAnimatedClose() } else { dismiss() }
+        if let effectiveAnimatedClose { effectiveAnimatedClose() } else { dismiss() }
     }
 
     private var current: DYAweme? { playback.items.first { $0.id == playback.currentID } }
@@ -1798,8 +1801,8 @@ struct DYListPlayer: View {
                 }
             }
         }
-        // 左缘右滑返回上一层（博主主页由外层 1:1 滑出容器接管时、以及直板机横屏全屏让给左右滑快进时关闭）
-        .dyEdgeBack(enabled: onAnimatedClose == nil && searchSession == nil && !(vSize == .compact && !DYDuoMetrics.isDuoHardware)) { closePlayer() }
+        // 左缘右滑返回上一层（由外层 1:1 滑出容器接管时、以及直板机横屏全屏让给左右滑快进时关闭）
+        .dyEdgeBack(enabled: effectiveAnimatedClose == nil && searchSession == nil && !(vSize == .compact && !DYDuoMetrics.isDuoHardware)) { closePlayer() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
         .accessibilityValue(playback.currentID ?? "")
@@ -2389,6 +2392,7 @@ struct DYSearchScreen: View {
     let onAuthor: (DYAweme) -> Void
     private let onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @State private var state: DYSearchSession
     @State private var open: DYListTarget?
     @State private var web: DYWebTarget?
@@ -2556,9 +2560,18 @@ struct DYSearchScreen: View {
             guard !Task.isCancelled else { return }
             state.suggestions = result
         }
-        .fullScreenCover(item: $open, onDismiss: { state.presentsVideo = web != nil }) { t in
+        .dyHorizontalSlideCover(
+            item: $open,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true,
+            onCoverChange: { active in
+                if !active { state.presentsVideo = web != nil }
+            }
+        ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor,
+                         presentsAuthor: true, onAnimatedClose: close)
         }
         .fullScreenCover(item: $web, onDismiss: {
             state.presentsVideo = open != nil
@@ -2886,6 +2899,7 @@ struct DYMineScreen: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.dyMineVisible) private var mineVisible
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     let bridge: DouyinBridge
     let onLogin: () -> Void
     let onAuthor: (DYAweme) -> Void
@@ -3221,9 +3235,15 @@ struct DYMineScreen: View {
             Button("清空", role: .destructive) { Task { await clearHistory() } }
             Button("取消", role: .cancel) {}
         } message: { Text("清空后找不回来。") }
-        .fullScreenCover(item: $open) { t in
+        .dyHorizontalSlideCover(
+            item: $open,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true
+        ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor,
+                         presentsAuthor: true, onAnimatedClose: close)
         }
         .fullScreenCover(item: $relations) { t in
             DYRelationsScreen(bridge: bridge, kind: t.kind, uid: t.user.uid, secUid: t.user.secUid, manageFollowers: true)

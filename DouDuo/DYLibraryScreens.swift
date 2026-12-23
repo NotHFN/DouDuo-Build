@@ -168,7 +168,7 @@ struct DYCollectsFoldersScreen: View {
                 Button("删除", role: .destructive) { if let f = deleting { Task { await remove(f) } } }
                 Button("取消", role: .cancel) {}
             } message: { Text("收藏夹里的视频仍保留在「收藏」里。") }
-            .fullScreenCover(item: $open) { f in
+            .dyHorizontalSlideCover(item: $open) { f, _ in
                 DYPagedVideoScreen(bridge: bridge, title: f.name, onAuthor: onAuthor) { cur in
                     try await bridge.collectsVideos(f.id, cursor: cur)
                 }
@@ -416,7 +416,7 @@ struct DYCollectedMixesScreen: View {
                 Button("再想想", role: .cancel) {}
             }
             .task { if pager.items.isEmpty { await pager.more() } }
-            .fullScreenCover(item: $open) { m in
+            .dyHorizontalSlideCover(item: $open) { m, _ in
                 DYPagedVideoScreen(bridge: bridge, title: m.name, onAuthor: onAuthor) { cur in
                     series ? try await bridge.seriesVideos(m.id, cursor: cur) : try await bridge.mixVideos(m.id, cursor: cur)
                 }
@@ -515,6 +515,8 @@ struct DYPagedVideoScreen: View {
     let title: String
     let onAuthor: (DYAweme) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dySlideCloseAction) private var slideClose
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @StateObject private var model: DYPagedModel
     @State private var open: DYListTarget?
 
@@ -534,13 +536,19 @@ struct DYPagedVideoScreen: View {
                    onRefresh: { await model.refresh() })
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回", systemImage: "chevron.backward") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回", systemImage: "chevron.backward") { if let slideClose { slideClose() } else { dismiss() } } } }
                 .background(Color.ddBackground.ignoresSafeArea())
         }
         .task { if model.items.isEmpty { await model.loadMore() } }
-        .fullScreenCover(item: $open) { t in
+        .dyHorizontalSlideCover(
+            item: $open,
+            edgeWidth: swipeLeftProfile ? nil : 48,
+            bottomExcludeHeight: 64,
+            disableSwipeBackInLandscape: true
+        ) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor,
+                         presentsAuthor: true, onAnimatedClose: close)
         }
     }
 }
