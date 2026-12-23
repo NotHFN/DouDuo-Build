@@ -1429,11 +1429,10 @@ struct DYGrid: View {
     /// 向上滚动超过头部区域时回调（用于顶栏显示紧凑标题）
     var onHeaderHidden: ((Bool) -> Void)? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
-    @State private var visibleIDs: Set<String> = []
+    @State private var focusVisible = false
+    @State private var visibility = DYGridVisibilityTracker()
     @State private var userScrolled = false
     @State private var headerHeight: CGFloat = 0
-
-    private var focusVisible: Bool { focusID.map { visibleIDs.contains($0) } ?? false }
 
     @ViewBuilder
     private func gridButton(_ i: Int, _ a: DYAweme) -> some View {
@@ -1456,8 +1455,14 @@ struct DYGrid: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("douyin.grid.item.\(a.id)")
             .id(a.id)
-            .onAppear { visibleIDs.insert(a.id) }
-            .onDisappear { visibleIDs.remove(a.id) }
+            .onAppear {
+                visibility.visibleIDs.insert(a.id)
+                if a.id == focusID, !focusVisible { focusVisible = true }
+            }
+            .onDisappear {
+                visibility.visibleIDs.remove(a.id)
+                if a.id == focusID, focusVisible { focusVisible = false }
+            }
         if selection == nil, let onRemove, let removeTitle {
             button.contextMenu {
                 Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
@@ -1563,6 +1568,10 @@ struct DYGrid: View {
                     .accessibilityIdentifier("douyin.author.jumpRecent")
                 }
             }
+            .onChange(of: focusID, initial: true) { _, next in
+                let visible = next.map { visibility.visibleIDs.contains($0) } ?? false
+                if focusVisible != visible { focusVisible = visible }
+            }
             .animation(.snappy, value: focusVisible)
           }
         }
@@ -1626,6 +1635,10 @@ struct DYGrid: View {
             .clipped()
             .contentShape(Rectangle())
     }
+}
+
+private final class DYGridVisibilityTracker {
+    var visibleIDs: Set<String> = []
 }
 
 private struct DYBottomYKey: PreferenceKey {
@@ -1742,6 +1755,7 @@ struct DYListPlayer: View {
     let presentsAuthor: Bool
     @State private var authorSheet: DYAweme.Author?
     @State private var authorCoverID = UUID()
+    @State private var settingsCoverID = UUID()
     let offlineLibrary: Bool
     /// 由外层 1:1 横向滑出容器注入的关闭动作（如从博主主页点开作品时）；为 nil 时沿用系统 dismiss + 左缘返回。
     let onAnimatedClose: DYSlideCloseAction?
@@ -1809,7 +1823,7 @@ struct DYListPlayer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
         .accessibilityValue(playback.currentID ?? "")
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape) { closePlayer() }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             Text(playback.currentID ?? "-")
@@ -1875,7 +1889,10 @@ struct DYListPlayer: View {
         .onDisappear {
             scrollEndTask?.cancel()
             preloader.clear()
-            if !offlineLibrary { DDPlayback.shared.endOwnedCover(authorCoverID) }
+            if !offlineLibrary {
+                DDPlayback.shared.endOwnedCover(authorCoverID)
+                DDPlayback.shared.endOwnedCover(settingsCoverID)
+            }
             if hardStopOnDismiss {
                 // 关掉分享视频：播放器拆掉的同时，把音频引擎和会话一并停掉，
                 // 否则无缝音频引擎还在出声（以前返回后声音继续响）
@@ -1891,9 +1908,9 @@ struct DYListPlayer: View {
             showComments = false
             DispatchQueue.main.asyncAfter(deadline: .now() + (wasShowing ? 0.1 : 0)) { openAuthor(a) }
         })
-        .sheet(isPresented: $showSettings, onDismiss: { DDPlayback.shared.releaseCover() }) {
+        .sheet(isPresented: $showSettings, onDismiss: { DDPlayback.shared.endOwnedCover(settingsCoverID) }) {
             DYSettingsScreen()
-                .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }   // 设置页也停掉视频
+                .onAppear { DDPlayback.shared.beginOwnedCover(settingsCoverID) }   // 设置页也停掉当前层视频
         }
         .fullScreenCover(item: $web) { t in DouyinWebScreen(start: t.url) }
         .modifier(DYCollectPromptHost(owner: .list))

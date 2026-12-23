@@ -79,20 +79,8 @@ struct DYGalleryPageReporter: UIViewRepresentable {
     }
 }
 
-/// 播放器瞬间交互护栏（长按 2× 倍速 / 横滑或拖进度条快进）：
-/// 仅在手指按住交互期间生效，按 `playbackID` 隔离并在失活/拆页时清理，防止外层滑退容器抢手势或误退出。
-@MainActor
-enum DYPlayerInteractionGuard {
-    private static var activeOwners: Set<UUID> = []
-    static var isActive: Bool { !activeOwners.isEmpty }
-    static func set(_ active: Bool, owner: UUID) {
-        if active { activeOwners.insert(owner) }
-        else { activeOwners.remove(owner) }
-    }
-}
-
-/// 容器作用域内的非弹窗浮层护栏（如列表播放器中的侧栏评论、横屏叠放评论、分屏搜索）：
-/// 仅阻断直接包裹该浮层的滑退容器，不影响在其上方新弹出的博主主页或视频页滑退。
+/// 容器作用域内的滑退护栏（播放器长按倍速 / 拖动快进、列表播放器侧栏评论 / 横屏叠放评论 / 分屏搜索）：
+/// 仅阻断直接包裹该视图的滑退容器，不影响其他页面或在其上方新弹出的博主主页/视频页滑退。
 @MainActor
 enum DYSlideBackOverlayGuard {
     private struct Entry {
@@ -240,6 +228,60 @@ private struct DYSlideSession<Item: Identifiable>: Identifiable {
     let item: Item
 }
 
+private struct DYSlideForwardedEnvironment {
+    let appTheme: DDTheme
+    let ddScale: CGFloat
+    let dyHingeClosed: Bool
+    let dyStacksLandscapeComments: Bool
+    let dyDuoLandscapeWindow: Bool
+    let dyOpenLiveRoom: ((DYLiveRoom) -> Void)?
+}
+
+@MainActor @Observable
+private final class DYSlideEnvironmentBox {
+    var appTheme: DDTheme
+    var ddScale: CGFloat
+    var dyHingeClosed: Bool
+    var dyStacksLandscapeComments: Bool
+    var dyDuoLandscapeWindow: Bool
+    var dyOpenLiveRoom: ((DYLiveRoom) -> Void)?
+
+    init(_ env: DYSlideForwardedEnvironment) {
+        self.appTheme = env.appTheme
+        self.ddScale = env.ddScale
+        self.dyHingeClosed = env.dyHingeClosed
+        self.dyStacksLandscapeComments = env.dyStacksLandscapeComments
+        self.dyDuoLandscapeWindow = env.dyDuoLandscapeWindow
+        self.dyOpenLiveRoom = env.dyOpenLiveRoom
+    }
+
+    func sync(_ env: DYSlideForwardedEnvironment) {
+        if ddScale != env.ddScale { ddScale = env.ddScale }
+        if dyHingeClosed != env.dyHingeClosed { dyHingeClosed = env.dyHingeClosed }
+        if dyStacksLandscapeComments != env.dyStacksLandscapeComments {
+            dyStacksLandscapeComments = env.dyStacksLandscapeComments
+        }
+        if dyDuoLandscapeWindow != env.dyDuoLandscapeWindow {
+            dyDuoLandscapeWindow = env.dyDuoLandscapeWindow
+        }
+    }
+}
+
+private struct DYSlideEnvironmentWrapper<Content: View>: View {
+    let box: DYSlideEnvironmentBox
+    let content: Content
+
+    var body: some View {
+        content
+            .environment(\.appTheme, box.appTheme)
+            .environment(\.ddScale, box.ddScale)
+            .environment(\.dyHingeClosed, box.dyHingeClosed)
+            .environment(\.dyStacksLandscapeComments, box.dyStacksLandscapeComments)
+            .environment(\.dyDuoLandscapeWindow, box.dyDuoLandscapeWindow)
+            .environment(\.dyOpenLiveRoom, box.dyOpenLiveRoom)
+    }
+}
+
 private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
     var edgeWidth: CGFloat? = nil
@@ -247,6 +289,12 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
     var disableSwipeBackInLandscape = false
     let onCoverChange: (Bool) -> Void
     @ViewBuilder var content: (Item, DYSlideCloseAction) -> Panel
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.ddScale) private var ddScale
+    @Environment(\.dyHingeClosed) private var dyHingeClosed
+    @Environment(\.dyStacksLandscapeComments) private var dyStacksLandscapeComments
+    @Environment(\.dyDuoLandscapeWindow) private var dyDuoLandscapeWindow
+    @Environment(\.dyOpenLiveRoom) private var dyOpenLiveRoom
     @State private var session: DYSlideSession<Item>?
     @State private var dismissingSessionID: UUID?
     @State private var queuedItem: Item?
@@ -351,6 +399,14 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
                                                 edgeWidth: edgeWidth,
                                                 bottomExcludeHeight: bottomExcludeHeight,
                                                 disableSwipeBackInLandscape: disableSwipeBackInLandscape,
+                                                forwardedEnvironment: DYSlideForwardedEnvironment(
+                                                    appTheme: appTheme,
+                                                    ddScale: ddScale,
+                                                    dyHingeClosed: dyHingeClosed,
+                                                    dyStacksLandscapeComments: dyStacksLandscapeComments,
+                                                    dyDuoLandscapeWindow: dyDuoLandscapeWindow,
+                                                    dyOpenLiveRoom: dyOpenLiveRoom
+                                                ),
                                                 onFinishedDismiss: { after in
                             beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
                         }) { close in
@@ -372,6 +428,7 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
     var disableSwipeBackInLandscape = false
+    let forwardedEnvironment: DYSlideForwardedEnvironment
     let onFinishedDismiss: ((() -> Void)?) -> Void
     let content: (DYSlideCloseAction) -> Panel
 
@@ -389,7 +446,9 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
     func makeUIViewController(context: Context) -> DYInteractiveSlideHostController<Panel> {
         context.coordinator.lastContentID = contentID
         context.coordinator.lastDismissSignal = dismissSignal
-        let vc = DYInteractiveSlideHostController(onFinishedDismiss: onFinishedDismiss, content: content)
+        let vc = DYInteractiveSlideHostController(environment: forwardedEnvironment,
+                                                  onFinishedDismiss: onFinishedDismiss,
+                                                  content: content)
         vc.edgeWidth = edgeWidth
         vc.bottomExcludeHeight = bottomExcludeHeight
         vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
@@ -401,6 +460,7 @@ private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIVie
         vc.edgeWidth = edgeWidth
         vc.bottomExcludeHeight = bottomExcludeHeight
         vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
+        vc.syncEnvironment(forwardedEnvironment)
         if context.coordinator.lastDismissSignal != dismissSignal {
             context.coordinator.lastDismissSignal = dismissSignal
             vc.dismissAnimated()
@@ -434,7 +494,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     private var swipeBackBlockedForLandscape: Bool {
         disableSwipeBackInLandscape && traitCollection.verticalSizeClass == .compact && !DYDuoMetrics.isDuoHardware
     }
-    private var hosting: UIHostingController<Panel>?
+    private let environmentBox: DYSlideEnvironmentBox
+    private var hosting: UIHostingController<DYSlideEnvironmentWrapper<Panel>>?
     private let scrimView = UIView()
     private let pageContainer = UIView()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -446,11 +507,14 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     private var lastShadowBounds: CGRect = .zero
     private var pendingAfterDismiss: (() -> Void)?
 
-    init(onFinishedDismiss: @escaping ((() -> Void)?) -> Void, content: @escaping (DYSlideCloseAction) -> Panel) {
+    init(environment: DYSlideForwardedEnvironment,
+         onFinishedDismiss: @escaping ((() -> Void)?) -> Void,
+         content: @escaping (DYSlideCloseAction) -> Panel) {
+        self.environmentBox = DYSlideEnvironmentBox(environment)
         self.onFinishedDismiss = onFinishedDismiss
         super.init(nibName: nil, bundle: nil)
         modalPresentationCapturesStatusBarAppearance = true
-        let root = content(makeCloseAction())
+        let root = DYSlideEnvironmentWrapper(box: environmentBox, content: content(makeCloseAction()))
         hosting = UIHostingController(rootView: root)
     }
 
@@ -466,8 +530,12 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         }
     }
 
+    func syncEnvironment(_ environment: DYSlideForwardedEnvironment) {
+        environmentBox.sync(environment)
+    }
+
     func updateRoot(_ content: @escaping (DYSlideCloseAction) -> Panel) {
-        hosting?.rootView = content(makeCloseAction())
+        hosting?.rootView = DYSlideEnvironmentWrapper(box: environmentBox, content: content(makeCloseAction()))
     }
 
     override func viewDidLoad() {
@@ -669,7 +737,6 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
-              !DYPlayerInteractionGuard.isActive,
               !DYSlideBackOverlayGuard.isBlocked(inside: pageContainer),
               let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1 else { return false }
         let refView = view ?? pg.view
@@ -698,7 +765,6 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         guard !closing, !swipeBackBlockedForLandscape, presentedViewController == nil, hosting?.presentedViewController == nil,
               !DYVideoZoomState.isZoomed,
-              !DYPlayerInteractionGuard.isActive,
               !DYSlideBackOverlayGuard.isBlocked(inside: pageContainer),
               let otherPan = other as? UIPanGestureRecognizer,
               otherPan.minimumNumberOfTouches <= 1 else { return false }
@@ -828,7 +894,7 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard enabled, !DYVideoZoomState.isZoomed, !DYPlayerInteractionGuard.isActive,
+            guard enabled, !DYVideoZoomState.isZoomed,
                   let pg = g as? UIPanGestureRecognizer, pg.numberOfTouches == 1,
                   let v = pg.view else { return false }
             if let host, DYSlideBackOverlayGuard.isBlocked(inside: host) { return false }
@@ -850,7 +916,6 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard enabled, let host,
                   !DYVideoZoomState.isZoomed,
-                  !DYPlayerInteractionGuard.isActive,
                   !DYSlideBackOverlayGuard.isBlocked(inside: host),
                   let otherPan = other as? UIPanGestureRecognizer,
                   otherPan.minimumNumberOfTouches <= 1 else { return false }

@@ -45,8 +45,37 @@ final class DDPlayback {
     func isUncovered(level: Int) -> Bool { coverDepth == 0 || (level > 0 && coverDepth <= level) }
 
     func beginSettingsCover(_ owner: UUID) {
+        let previousDepth = coverDepth
         guard settingsCovers.insert(owner).inserted else { return }
+        if !appIsActive {
+            pauseNewlyCoveredPlayers(previousDepth: previousDepth, newDepth: coverDepth)
+            return
+        }
         pauseAll(reason: .cover, countLegacyCover: false)
+    }
+
+    /// 嵌套遮罩（例如在信息/我的里的全屏播放器上再开博主主页或设置）：
+    /// 此时 appIsActive 已为 false，只暂停刚刚从最上层被盖住的播放器（不重复停已盖住的底层播放器，也不改全局前后台态）。
+    private func pauseNewlyCoveredPlayers(previousDepth: Int, newDepth: Int) {
+        guard newDepth > previousDepth else { return }
+        lock.lock()
+        let stops = stoppers.compactMap { id, stop -> (() -> Void)? in
+            let level = coverLevels[id] ?? 0
+            return (level > 0 && level >= previousDepth && level < newDepth) ? stop : nil
+        }
+        lock.unlock()
+        guard !stops.isEmpty else { return }
+        let previous = pauseReason
+        pauseReason = .cover
+        stops.forEach { $0() }
+        if !Self.bgPlay {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { DDAudioEngineHub.shared.pauseAll() }
+            } else {
+                DispatchQueue.main.sync { MainActor.assumeIsolated { DDAudioEngineHub.shared.pauseAll() } }
+            }
+        }
+        pauseReason = previous
     }
 
     func endSettingsCover(_ owner: UUID) {
@@ -802,6 +831,11 @@ struct PlayerPage: View {
             }
         }
         .clipped()
+        .background(
+            DYSlideBackBlockReporter(owner: playbackID, blocked: isActive && (rateBoost || seeking))
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
         .task(id: offlinePosition) {
             offlineBadgeVisible = offlinePosition != nil
             guard offlineBadgeVisible else { return }
@@ -863,7 +897,6 @@ struct PlayerPage: View {
             DDScreenAwake.set(playbackID, awake: false)
             DYPlaybackVisibility.shared.report(playbackID, active: false, userPaused: false)
             DYVideoZoomState.set(false, owner: playbackID)
-            DYPlayerInteractionGuard.set(false, owner: playbackID)
             if playbackIsActive { DYLiveModel.log("DDB13 disappear \(id.suffix(6)) at=\(String(format: "%.2f", DDNowPlaying.time))") }
             DDNowPlaying.release(playbackID, whilePlaying: playbackIsActive)
             playbackIsActive = false
@@ -880,8 +913,10 @@ struct PlayerPage: View {
             seamAudio.onBackgroundEnded = nil
             ffWatch.detach()
         }
-        // 切后台 / 来电 / 下拉控制中心立刻停声（否则退出 App 声音还在响）
+        // 切后台 / 来电 / 下拉控制中心立刻停声（否则退出 App 声音还在响），同时清掉未落定的拖进度 / 长按倍速态
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            cancelSeeking()
+            if rateBoost { handleLongPress(false) }
             pauseForBackground()
         }
         .onReceive(NotificationCenter.default.publisher(for: DDAudioSessionGate.lostNotification)) { _ in
@@ -949,7 +984,6 @@ struct PlayerPage: View {
         view
         .onChange(of: rateBoost) { was, on in
             boost?.boosting = on
-            DYPlayerInteractionGuard.set(isActive && (on || seeking), owner: playbackID)
             if was, !on, lockedBoost, isActive, isPlaying { flashSpeedHint() }
         }
         // ⚠️ 不能在 current 的 setter 里直接推：setter 常在播放器时间回调里调，那个闭包捕获的是旧的 PlayerPage 副本，
@@ -970,14 +1004,11 @@ struct PlayerPage: View {
             DYPlaybackVisibility.shared.report(playbackID, active: active, userPaused: userPaused)
             syncScreenAwake()
         }
-        .onChange(of: seeking) { _, on in
-            DYPlayerInteractionGuard.set(isActive && (rateBoost || on), owner: playbackID)
-            pushRailProgress()
-        }
+        .onChange(of: seeking) { _, _ in pushRailProgress() }
         .onChange(of: seekPreview) { _, _ in if seeking { pushRailProgress() } }
         .onChange(of: isActive) { _, active in
             if !active {
-                DYPlayerInteractionGuard.set(false, owner: playbackID)
+                cancelSeeking()
                 if rateBoost { handleLongPress(false) }
             }
         }
@@ -1271,6 +1302,15 @@ struct PlayerPage: View {
             finishSeek()
             if isDouyinLandscape { DYLandscapeHUDState.shared.bumpAutoHide(paused: !isPlaying) }
         }
+    }
+
+    /// 系统中断或切页失活时收起未落定的拖动快进（不强行跳转，防止手势被中断后卡在 seeking 状态）
+    private func cancelSeeking() {
+        guard seeking else { return }
+        imgGen?.cancelAllCGImageGeneration()
+        seeking = false
+        previewImage = nil
+        if isDouyinLandscape { DYLandscapeHUDState.shared.seeking = false }
     }
 
     /// 松手：取消还没出来的预览小图（不再占加载线程），跳过去，量「松手 → 真正在播」用了多久

@@ -289,7 +289,31 @@ func legacyCount(_ playback: DDPlayback) -> Int {
             check(home.starts == 1 && late.starts == 1, "foreground after final release restores normal registration")
             print("PASS 8 mixed ownership depth and level-aware registration/resume")
         }
-        print("PASS 8 ownership groups using extracted production DDPlayback methods")
+
+        // 9. Nested owned cover (e.g. Messages/Mine -> video -> author profile) while
+        // appIsActive is still false must pause the newly covered level-1 player
+        // without double-stopping the already-covered level-0 home player, and
+        // closing the nested cover must resume only the level-1 player.
+        do {
+            let (p, home) = fixture(); let nested = UUID(), listVideo = Probe(), authorWork = Probe()
+            p.pauseAll(reason: .cover)
+            check(!p.appIsActive && p.coverDepth == 1 && home.stops == 1, "level-0 home paused under first cover")
+            p.register(UUID(), stop: { listVideo.stops += 1 }, start: { listVideo.starts += 1 }, coverLevel: 1)
+            check(listVideo.stops == 0, "level-1 list player starts uncovered at depth 1")
+            p.beginOwnedCover(nested)
+            check(!p.appIsActive && p.coverDepth == 2 && home.stops == 1 && listVideo.stops == 1,
+                  "nested owned cover while inactive stops level-1 player without extra-stopping home")
+            p.register(UUID(), stop: { authorWork.stops += 1 }, start: { authorWork.starts += 1 }, coverLevel: 2)
+            check(authorWork.stops == 0, "level-2 author work starts uncovered at depth 2")
+            p.endOwnedCover(nested)
+            check(p.coverDepth == 1 && home.starts == 0 && listVideo.starts == 1,
+                  "closing nested owned cover resumes level-1 player while keeping home paused")
+            p.releaseCover()
+            check(p.coverDepth == 0 && p.appIsActive && home.starts == 1,
+                  "closing outer cover restores home")
+            print("PASS 9 nested owned cover while inactive pauses and resumes covered level cleanly")
+        }
+        print("PASS 9 ownership groups using extracted production DDPlayback methods")
     }
 }
 '''
