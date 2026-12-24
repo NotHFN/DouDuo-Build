@@ -577,7 +577,7 @@ private struct DYHorizontalSlideAnchor<Item: Identifiable, Panel: View>: UIViewR
             }
             notifyCover(false)
 
-            let finish = { [weak self] in
+            let finish: () -> Void = { [weak self] in
                 MainActor.assumeIsolated {
                     self?.completeDismissCycle(sessionID: sessionID)
                 }
