@@ -42,6 +42,10 @@ struct DYUser: Decodable, Equatable {
     let cover: String?
     /// 抖音号（优先 unique_id，缺省回退 short_id）
     var uniqueID: String? = nil
+    /// 是否公开「喜欢」列表（来自 user.show_favorite_list，缺省 nil 表示由接口决定）
+    var showFavoriteList: Bool? = nil
+    /// 喜欢作品总数（来自 user.favoriting_count）
+    var favoritingCount: Int? = nil
 }
 
 /// 评论表情（抖音官方表情包）
@@ -816,7 +820,9 @@ extension DouyinBridge {
       secUid: u.sec_uid || '', uid: u.uid ? String(u.uid) : '', uniqueID: (u.unique_id && String(u.unique_id)) || (u.short_id && String(u.short_id)) || null,
       followers: u.follower_count || u.mplatform_followers_count || 0, following: u.following_count || 0,
       likes: u.total_favorited || 0, works: u.aweme_count || 0, ip: u.ip_location || null,
-      cover: coverOf(u.cover_url) || coverOf(u.white_cover_url) }) : null;
+      cover: coverOf(u.cover_url) || coverOf(u.white_cover_url),
+      showFavoriteList: typeof u.show_favorite_list === 'boolean' ? u.show_favorite_list : null,
+      favoritingCount: typeof u.favoriting_count === 'number' ? u.favoriting_count : null }) : null;
     """#
 
     static let selfJS = userMap + #"""
@@ -1428,6 +1434,9 @@ struct DYGrid: View {
     var gridIdentifier: String? = nil
     /// 向上滚动超过头部区域时回调（用于顶栏显示紧凑标题）
     var onHeaderHidden: ((Bool) -> Void)? = nil
+    /// 列表为空时的提示文案与可选图标（例如作者隐藏喜欢列表时显示锁图标）
+    var emptyText: String = "这里还没有内容"
+    var emptyIcon: String? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
     @State private var focusVisible = false
     @State private var visibility = DYGridVisibilityTracker()
@@ -1521,7 +1530,18 @@ struct DYGrid: View {
                     } else if loading {
                         ProgressView().tint(.primary).padding(24)
                     } else if items.isEmpty {
-                        Text("这里还没有内容").font(.footnote).foregroundStyle(.secondary).padding(40)
+                        VStack(spacing: 8) {
+                            if let emptyIcon {
+                                Image(systemName: emptyIcon)
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary.opacity(0.75))
+                            }
+                            Text(emptyText)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(40)
                     } else if hasMore {
                         Color.clear
                             .frame(height: 40)
@@ -1763,6 +1783,7 @@ struct DYListPlayer: View {
     @State private var failedOfflineVideos: Set<String> = []
     @State private var userScrolling = false
     @State private var scrollEndTask: Task<Void, Never>?
+    @State private var listDidInteract = false
 
     init(bridge: DouyinBridge, title: String, items: [DYAweme], start: Int,
          loadMore: (() async -> [DYAweme])? = nil, onAuthor: @escaping (DYAweme) -> Void,
@@ -1788,6 +1809,7 @@ struct DYListPlayer: View {
         self.hardStopOnDismiss = hardStopOnDismiss
         _showComments = State(initialValue: commentFocus != nil)
         _playback = State(initialValue: playback)
+        _scrollPos = State(initialValue: playback.currentID)
         self.loadMore = loadMore
         self.loadOlder = loadOlder
         self.onAuthor = onAuthor
@@ -1863,6 +1885,7 @@ struct DYListPlayer: View {
                 playback.saveOfflineCheckpoint(id, seconds: playback.resume[id] ?? 0)
                 return
             }
+            DDAudioFloor.commit(playback.items[i].id, via: "list-current")
             preloader.update(playback.items, current: i)
             // 不再预解首帧：界面已不用首帧图顶替，省 CPU 和解码
             loadOlderIfNeeded(around: i)
@@ -1878,10 +1901,17 @@ struct DYListPlayer: View {
         }
         .onAppear {
             if !offlineLibrary, let i = playback.items.firstIndex(where: { $0.id == playback.currentID }) {
+                DDAudioFloor.commit(playback.items[i].id, via: "list-appear")
                 preloader.update(playback.items, current: i)
                 noteItemsWatched(playback.items)
                 loadOlderIfNeeded(around: i)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dyRequestActivateVideo)) { note in
+            guard let id = note.object as? String,
+                  playback.items.contains(where: { $0.id == id }),
+                  playback.currentID != id else { return }
+            playback.currentID = id
         }
         .onReceive(DYLikeSyncCenter.shared.$lastChange) { change in
             playback.applyExternalLikeChange(change)
@@ -1949,6 +1979,17 @@ struct DYListPlayer: View {
             .scrollPosition(id: $scrollPos, anchor: .center)
             .onAppear { scrollPos = playback.currentID }
             .onChange(of: playback.currentID) { _, new in if scrollPos != new { scrollPos = new } }
+            // 兜底：若系统减少动态效果或分页代理偶发未回调 didSettle，滚动彻底停稳后按 scrollPos 补齐当前条，
+            // 防止可见视频停在 isActive=false 导致点击无法暂停。
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { listDidInteract = true }
+                if phase == .idle, listDidInteract,
+                   let pos = scrollPos,
+                   playback.items.contains(where: { $0.id == pos }),
+                   playback.currentID != pos {
+                    playback.currentID = pos
+                }
+            }
             .scrollIndicators(.hidden)
             .ignoresSafeArea()
         }
@@ -3712,7 +3753,18 @@ struct DYUserHeader: View {
     }
 }
 
-// MARK: - 作者主页（资料卡 + 原生作品网格；网页版只作兜底）
+// MARK: - 作者主页（资料卡 + 原生作品/喜欢网格；网页版只作兜底）
+
+private enum DYAuthorTab: String, CaseIterable, Identifiable {
+    case works, likes
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .works: "作品"
+        case .likes: "喜欢"
+        }
+    }
+}
 
 struct DYAuthorScreen: View {
     let bridge: DouyinBridge
@@ -3725,7 +3777,9 @@ struct DYAuthorScreen: View {
     /// 刚刚看过的作品 ID；不传就取打开主页那一刻正在播的视频（只有它确实是这个作者的作品才会标出来）
     var focusAwemeID: String? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var tab: DYAuthorTab = .works
     @State private var recentID: String?
+    @State private var recentLikeID: String?
     @State private var user: DYUser?
     @State private var profileLoading = false
     @State private var err: String?
@@ -3735,6 +3789,13 @@ struct DYAuthorScreen: View {
     @State private var hasMore = true
     @State private var loading = false
     @State private var postErr: String?
+    @State private var likes: [DYAweme] = []
+    @State private var likesLoaded = false
+    @State private var likeCursor = "0"
+    @State private var likeHasMore = true
+    @State private var likeLoading = false
+    @State private var likeErr: String?
+    @State private var likesPrivate = false
     @State private var followed = false
     @State private var followUID: String?
     @State private var followBusy = false
@@ -3746,13 +3807,74 @@ struct DYAuthorScreen: View {
     @State private var confirmBlock = false
     @State private var player: DYAuthorPlay?
     @State private var lastWorkPlayback: DYListPlayback?
+    @State private var lastWorkTab: DYAuthorTab = .works
     @State private var avatarPhoto: DYPhotoViewerTarget?
     @State private var compactTitle = false
     @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
 
+    private var isSelfAuthor: Bool {
+        guard let sec = author.secUid, !sec.isEmpty, let me = selfSec, !me.isEmpty else { return false }
+        return sec == me
+    }
+
+    private var isLikesHidden: Bool {
+        guard !isSelfAuthor else { return false }
+        if likesPrivate || user?.showFavoriteList == false { return true }
+        // 部分账号隐藏喜欢列表时接口返回空列表且 status_code=0，结合 favoritingCount>0 识别为已隐藏
+        if likesLoaded && likes.isEmpty && !likeHasMore && likeErr == nil && (user?.favoritingCount ?? 0) > 0 {
+            return true
+        }
+        return false
+    }
+
     private func openAvatarViewer() {
         guard let raw = user?.avatar ?? author.avatar, let url = URL(string: raw) else { return }
         avatarPhoto = DYPhotoViewerTarget(urls: [url], start: 0, tapToClose: true)
+    }
+
+    private var authorTabHeader: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(DYAuthorTab.allCases) { t in
+                    Button { selectTab(t) } label: {
+                        VStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Text(t.title)
+                                    .font(.subheadline.weight(tab == t ? .bold : .medium))
+                                if t == .works, let u = user {
+                                    Text(DYFormat.count(u.works))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else if t == .likes {
+                                    if isLikesHidden {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    } else if let count = user?.favoritingCount {
+                                        Text(DYFormat.count(count))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .foregroundStyle(Color.primary.opacity(tab == t ? 1 : 0.6))
+                            Capsule()
+                                .fill(Color.primary)
+                                .frame(width: 22, height: 2.5)
+                                .opacity(tab == t ? 1 : 0)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("douyin.author.tab.\(t.rawValue)")
+                }
+            }
+            Divider().opacity(0.35)
+        }
+        .background(Color.ddBackground)
     }
 
     private var authorHeader: some View {
@@ -3827,22 +3949,37 @@ struct DYAuthorScreen: View {
     }
 
     var body: some View {
+        let activeItems = tab == .works ? posts : (isLikesHidden ? [] : likes)
+        let activeHasMore = tab == .works ? hasMore : (!isLikesHidden && likeHasMore)
+        let activeLoading = tab == .works
+            ? (loading || (!postsLoaded && hasMore && postErr == nil))
+            : (!isLikesHidden && (likeLoading || (!likesLoaded && likeHasMore && likeErr == nil)))
+        let activeError = tab == .works ? postErr : (isLikesHidden ? nil : likeErr)
+        let activeFocus = tab == .works ? recentID : recentLikeID
+        let activeEmptyText = tab == .works ? "这里还没有内容" : (isLikesHidden ? "对方已隐藏喜欢列表" : "对方还没有喜欢的作品")
+        let activeEmptyIcon: String? = (tab == .likes && isLikesHidden) ? "lock.fill" : nil
         VStack(alignment: .leading, spacing: 0) {
             if let followMsg {
                 Text(followMsg).font(.caption2).foregroundStyle(.orange)
                     .padding(.top, 4).padding(.bottom, 6)
             }
-            DYGrid(items: posts, hasMore: hasMore, loading: loading || (!postsLoaded && hasMore && postErr == nil),
-                   error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
+            DYGrid(items: activeItems, hasMore: activeHasMore, loading: activeLoading,
+                   error: activeError, onLoadMore: { requestMore() }, onOpen: { i in
+                let currentTab = tab
+                let source = currentTab == .works ? posts : likes
+                guard source.indices.contains(i) else { return }
                 onWorkPresentationChange?(true)
-                let playback = DYListPlayback(items: posts, start: i)
+                let playback = DYListPlayback(items: source, start: i)
                 lastWorkPlayback = playback
-                player = DYAuthorPlay(playback: playback)
-            }, focusID: recentID, onRefresh: { await refreshAuthor() }, onSimpleRetry: { retryPosts() },
-               header: AnyView(authorHeader), gridIdentifier: "douyin.author.works", onHeaderHidden: { hidden in
+                lastWorkTab = currentTab
+                player = DYAuthorPlay(playback: playback, tab: currentTab)
+            }, focusID: activeFocus, onRefresh: { await refreshAuthor() }, onSimpleRetry: { retryActiveTab() },
+               header: AnyView(authorHeader), pinnedHeader: AnyView(authorTabHeader),
+               gridIdentifier: tab == .works ? "douyin.author.works" : "douyin.author.likes",
+               onHeaderHidden: { hidden in
                 guard compactTitle != hidden else { return }
                 withAnimation(.easeInOut(duration: 0.18)) { compactTitle = hidden }
-            })
+            }, emptyText: activeEmptyText, emptyIcon: activeEmptyIcon)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(.horizontal, 16)
@@ -3895,19 +4032,36 @@ struct DYAuthorScreen: View {
             onCoverChange: { active in
                 onWorkPresentationChange?(active)
                 if !active {
-                    // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条（图文同样生效）
+                    // 从主页点开作品/喜欢看完回来：「刚刚看过」换成最后停留的那条（图文同样生效）
                     let last = lastWorkPlayback?.currentID ?? DDNowPlaying.id
+                    let playedTab = lastWorkTab
                     lastWorkPlayback = nil
-                    if !last.isEmpty, posts.contains(where: { $0.id == last }) { recentID = last }
+                    if !last.isEmpty {
+                        if playedTab == .works, posts.contains(where: { $0.id == last }) { recentID = last }
+                        else if playedTab == .likes, likes.contains(where: { $0.id == last }) { recentLikeID = last }
+                    }
                 }
             }
         ) { p, close in
-            DYListPlayer(bridge: bridge, title: author.name.isEmpty ? "作品" : author.name, playback: p.playback,
-                         loadMore: { await loadPosts() }, onAuthor: { _ in }, onAnimatedClose: close)
-                .environment(\.dyRightEdgeOpensAuthor, false)
+            let baseName = author.name.isEmpty ? (p.tab == .works ? "作品" : "喜欢") : author.name
+            let playerTitle = p.tab == .works ? baseName : "\(baseName) 的喜欢"
+            DYListPlayer(bridge: bridge, title: playerTitle, playback: p.playback,
+                         loadMore: { p.tab == .works ? await loadPosts() : await loadLikes() },
+                         onAuthor: { _ in },
+                         presentsAuthor: p.tab == .likes,
+                         onAnimatedClose: close)
+                .environment(\.dyRightEdgeOpensAuthor, p.tab == .likes)
+        }
+        .onChange(of: isLikesHidden) { wasHidden, hidden in
+            if wasHidden, !hidden, tab == .likes, !likesLoaded, !likeLoading,
+               let sec = author.secUid, !sec.isEmpty {
+                Task { await loadInitialLikes(sec) }
+            }
         }
         .task {
-            guard let s = author.secUid, !s.isEmpty else { err = "没有作者信息"; hasMore = false; postsLoaded = true; return }
+            guard let s = author.secUid, !s.isEmpty else {
+                err = "没有作者信息"; hasMore = false; postsLoaded = true; likeHasMore = false; likesLoaded = true; return
+            }
             // 资料与关注状态合并成单次 /profile/other/；作品列表走原生接口，与资料并发加载不再互相阻塞
             async let profile: Void = loadProfile(s)
             async let me: Void = loadSelfSecIfNeeded()
@@ -4059,19 +4213,39 @@ struct DYAuthorScreen: View {
         }
     }
 
+    private func selectTab(_ next: DYAuthorTab) {
+        guard tab != next else { return }
+        tab = next
+        if next == .likes, !isLikesHidden, !likesLoaded, !likeLoading,
+           let sec = author.secUid, !sec.isEmpty {
+            Task { await loadInitialLikes(sec) }
+        }
+    }
+
     private func retryAuthor() {
         guard let sec = author.secUid, !sec.isEmpty, !profileLoading else { return }
         bridge.reloadIfStalled()
         Task {
             await loadProfile(sec)
-            if posts.isEmpty, !loading {
+            if tab == .works, posts.isEmpty, !loading {
                 hasMore = true
                 cursor = "0"
                 postErr = nil
                 _ = await loadPosts()
                 postsLoaded = true
+            } else if tab == .likes, !isLikesHidden, likes.isEmpty, !likeLoading {
+                likeHasMore = true
+                likeCursor = "0"
+                likeErr = nil
+                likesPrivate = false
+                _ = await loadLikes()
+                likesLoaded = true
             }
         }
+    }
+
+    private func retryActiveTab() {
+        if tab == .works { retryPosts() } else { retryLikes() }
     }
 
     private func retryPosts() {
@@ -4085,15 +4259,34 @@ struct DYAuthorScreen: View {
         }
     }
 
+    private func retryLikes() {
+        guard let sec = author.secUid, !sec.isEmpty, !likeLoading, !isLikesHidden else { return }
+        likeHasMore = true
+        likeErr = nil
+        likesPrivate = false
+        Task {
+            _ = await loadLikes()
+            likesLoaded = true
+        }
+    }
+
     private func refreshAuthor() async {
         guard let sec = author.secUid, !sec.isEmpty else { return }
         bridge.reloadIfStalled()
-        async let profile: Void = loadProfile(sec)
-        if !loading {
-            async let works: Void = refreshPosts(sec)
-            _ = await (profile, works)
+        if tab == .works {
+            async let profile: Void = loadProfile(sec)
+            if !loading {
+                async let works: Void = refreshPosts(sec)
+                _ = await (profile, works)
+            } else {
+                await profile
+            }
         } else {
-            await profile
+            likesPrivate = false
+            await loadProfile(sec)
+            if !isLikesHidden, !likeLoading {
+                await refreshLikes(sec)
+            }
         }
     }
 
@@ -4101,6 +4294,17 @@ struct DYAuthorScreen: View {
         _ = await loadPosts(reset: true)
         postsLoaded = true
         await locateRecent(sec)
+    }
+
+    private func loadInitialLikes(_ sec: String) async {
+        guard !isLikesHidden else { likesLoaded = true; likeHasMore = false; return }
+        _ = await loadLikes()
+        likesLoaded = true
+    }
+
+    private func refreshLikes(_ sec: String) async {
+        _ = await loadLikes(reset: true)
+        likesLoaded = true
     }
 
     private func loadFollow(_ sec: String) async {
@@ -4114,9 +4318,56 @@ struct DYAuthorScreen: View {
     }
 
     private func requestMore() {
-        guard !loading, hasMore, author.secUid != nil else { return }
-        loading = true
-        Task { _ = await loadPosts(alreadyLocked: true) }
+        if tab == .works {
+            guard !loading, hasMore, author.secUid != nil else { return }
+            loading = true
+            Task { _ = await loadPosts(alreadyLocked: true) }
+        } else {
+            guard !isLikesHidden, !likeLoading, likeHasMore, author.secUid != nil else { return }
+            likeLoading = true
+            Task { _ = await loadLikes(alreadyLocked: true) }
+        }
+    }
+
+    private func loadLikes(alreadyLocked: Bool = false, reset: Bool = false) async -> [DYAweme] {
+        guard !isLikesHidden, (reset || likeHasMore), let sec = author.secUid else { return [] }
+        if !alreadyLocked {
+            guard !likeLoading else { return [] }
+            likeLoading = true
+        }
+        defer { likeLoading = false }
+        let reqCursor = reset ? "0" : likeCursor
+        do {
+            let r = try await bridge.userLikes(sec, cursor: reqCursor)
+            if r.isPrivate {
+                likes = []
+                likeHasMore = false
+                likeErr = nil
+                likesPrivate = true
+                DYLiveModel.log("DDLIKE sec=\(sec.prefix(8)) private")
+                return []
+            }
+            let fresh: [DYAweme]
+            if reset {
+                var seen = Set<String>()
+                fresh = r.items.filter { seen.insert($0.id).inserted }
+                likes = fresh
+            } else {
+                let seen = Set(likes.map(\.id))
+                fresh = r.items.filter { !seen.contains($0.id) }
+                likes.append(contentsOf: fresh)
+            }
+            likeHasMore = r.hasMore && !r.items.isEmpty && r.cursor != reqCursor
+            likeCursor = r.cursor
+            likeErr = nil
+            DYLiveModel.log("DDLIKE sec=\(sec.prefix(8)) n=\(fresh.count) more=\(likeHasMore)")
+            return fresh
+        } catch {
+            likeErr = error.localizedDescription
+            if !reset || likes.isEmpty { likeHasMore = false }
+            DYLiveModel.log("DDLIKE error \(error.localizedDescription)")
+            return []
+        }
     }
 
     private func loadPosts(alreadyLocked: Bool = false, reset: Bool = false) async -> [DYAweme] {
@@ -4178,6 +4429,7 @@ struct DYAuthorScreen: View {
 private struct DYAuthorPlay: Identifiable {
     let id = UUID()
     let playback: DYListPlayback
+    let tab: DYAuthorTab
 }
 
 // MARK: - 关注流

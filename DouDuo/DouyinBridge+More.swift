@@ -101,6 +101,13 @@ private struct DYNoticeCountPage: Decodable {
     let msg: String?
 }
 
+struct DYAuthorLikesPage {
+    let items: [DYAweme]
+    let cursor: String
+    let hasMore: Bool
+    let isPrivate: Bool
+}
+
 private struct DYMoreList: Decodable {
     let status: Int
     let code: Int?
@@ -235,6 +242,31 @@ extension DouyinBridge {
         }
         guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
         return (p.items, p.cursor, p.hasMore)
+    }
+
+    /// 博主主页「喜欢」列表（仅当对方公开喜欢时有数据；私密隐藏时返回 `isPrivate = true`）。
+    func userLikes(_ sec: String, cursor: String) async throws -> DYAuthorLikesPage {
+        let d = try await call(Self.authorLikeJS, args: ["sec": sec, "cursor": cursor], attempts: 1)
+        let p = try JSONDecoder().decode(DYMoreList.self, from: d)
+        if p.code == 8 || p.code == 2483 || (p.msg ?? "").contains("未登录") || (p.msg ?? "").contains("请先登录") {
+            throw DYError.bad("抖音未登录：请在「我的」中登录后重试")
+        }
+        if p.status < 0 {
+            throw DYError.bad(p.status == -2 || p.status == -3 ? "加载喜欢列表超时，请重试" : "网络连接失败，请重试")
+        }
+        guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
+        let msg = p.msg ?? ""
+        let privacyKeywords = ["私密", "隐私", "隐藏", "不公开", "不可见", "仅自己可见", "暂不展示"]
+        if privacyKeywords.contains(where: { msg.contains($0) }) {
+            return DYAuthorLikesPage(items: [], cursor: "0", hasMore: false, isPrivate: true)
+        }
+        if let code = p.code, code != 0 {
+            if !msg.isEmpty { throw DYError.bad(msg) }
+            if p.items.isEmpty {
+                return DYAuthorLikesPage(items: [], cursor: "0", hasMore: false, isPrivate: true)
+            }
+        }
+        return DYAuthorLikesPage(items: p.items, cursor: p.cursor, hasMore: p.hasMore, isPrivate: false)
     }
 
     /// 只读关注状态，给按钮初值。不发关注。
@@ -443,6 +475,15 @@ extension DouyinBridge {
     const r = await req('GET', '/aweme/v1/web/aweme/post/?' + qPost({
       sec_user_id: sec, max_cursor: cursor, locate_query: 'false', show_live_replay_strategy: '1',
       need_time_list: '1', time_list_query: '0', whale_cut_token: '', cut_version: '1', count: '18'
+    }));
+    const d = parse(r.t) || {};
+    const items = (d.aweme_list || []).filter(a => a && (a.video || a.images) && !a.is_ads).map(mapA);
+    return JSON.stringify({ status: r.s, code: d.status_code ?? null, msg: d.status_msg || null, items, cursor: String(d.max_cursor ?? 0), hasMore: !!d.has_more });
+    """#
+
+    private static let authorLikeJS = #"""
+    const r = await req('GET', '/aweme/v1/web/aweme/favorite/?' + q({
+      sec_user_id: sec, max_cursor: cursor, min_cursor: '0', count: '18', cut_version: '1'
     }));
     const d = parse(r.t) || {};
     const items = (d.aweme_list || []).filter(a => a && (a.video || a.images) && !a.is_ads).map(mapA);

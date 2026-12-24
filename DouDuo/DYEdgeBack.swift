@@ -759,7 +759,9 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        false
+        // 允许单击识别器（如视频点击暂停）并行判定：真实右滑拖动时 Tap 会因位移自动失败，
+        // 避免滑退手势阻断轻触暂停。
+        other is UITapGestureRecognizer
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -910,7 +912,7 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            false
+            other is UITapGestureRecognizer
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {

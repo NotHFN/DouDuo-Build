@@ -4864,6 +4864,7 @@ struct DYUpstreamVideoPage: View {
     @State private var showForwardBubble = false
     @State private var shareAnchor: CGRect = .zero
     @State private var saving = false
+    @State private var standaloneRailHeight: CGFloat = 0
     @FocusState private var danmakuFocused: Bool
     @StateObject private var dm = DYDanmakuModel()
     @AppStorage(DYVideoFit.preferenceKey) private var autoFit = true
@@ -5039,8 +5040,30 @@ struct DYUpstreamVideoPage: View {
                 .animation(.easeOut(duration: 0.15), value: boost.boosting || DYVideoZoomState.hidesChrome)
             }
         }
-        .overlay {
-            if conceptStandalone, !commentsOpen, !isDouyinLandscape { conceptStandaloneRail(fg) }
+        .background {
+            if conceptStandalone {
+                Color.clear
+                    .ignoresSafeArea(.container, edges: (vSize == .compact && !DYDuoMetrics.isDuoHardware) ? [.top, .bottom] : .all)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { standaloneRailHeight = $0 }
+                    .allowsHitTesting(false)
+            }
+        }
+        // 单独视频页（博主主页 / 收藏 / 历史 / 搜索等）：拆成紧贴边角的独立小 overlay，
+        // 避免整屏 GeometryReader + ZStack 叠在 PlayerGestureView 上拦截单击暂停手势。
+        .overlay(alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing) {
+            if conceptStandalone, !commentsOpen, !isDouyinLandscape, !chromeMode.bottomActions {
+                conceptStandaloneSideColumn(fg)
+            }
+        }
+        .overlay(alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing) {
+            if conceptStandalone, !commentsOpen, !isDouyinLandscape {
+                conceptStandaloneCornerDock(fg)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if conceptStandalone, !commentsOpen, !isDouyinLandscape, vSize == .compact, let onBack, !chromeHidden {
+                conceptStandaloneLandscapeBackButton(fg, onBack: onBack)
+            }
         }
         .overlay(alignment: .bottom) {
             if dm.showInput, rootRailTab == nil || onBack != nil || isDouyinLandscape {
@@ -5280,46 +5303,54 @@ struct DYUpstreamVideoPage: View {
         (DYNavTint(rawValue: navTintRaw) ?? .black) == .rainbow
     }
 
+    /// 沉浸模式下单独视频页右下角仅剩极淡退出圆钮，放大时也保持可用
+    private var standaloneChromeHidden: Bool { boost.boosting || (DYVideoZoomState.hidesChrome && !immersed) }
+    private var standaloneChromeInteractive: Bool { !(DYVideoZoomState.hidesChrome && !immersed) }
+
     /// 概念简洁的单独视频（博主主页 / 搜索 / 我的 / 消息）：
     /// 非 TikTok 概念版：侧面放与首页同位同尺的互动胶囊；竖屏角落放同款「返回 + 更多」导航胶囊（带播放进度环与着色设置）；
     /// 横屏左上放返回键，底角横排解锁横屏（锁定时）+ 倍速 + 更多，与首页横屏对齐。
-    private func conceptStandaloneRail(_ fg: Color) -> some View {
-        GeometryReader { screen in
-            let h = screen.size.height
-            let compactV = vSize == .compact
-            let straightLandscape = compactV && !DYDuoMetrics.isDuoHardware
-            let scale = DYConceptMetrics.clampedScale(conceptRailScale)
-            let edge = straightLandscape ? 12 : DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug)
-            let btnSize = DYRailCapsule.width * scale
-            let landscapeReserve = 12 + btnSize + 10 + max(0, (scale - 1) * 120)
-            let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - landscapeReserve - 12), avatar: false)
-                                  : DYConceptRailLayout.forScreen(height: h, avatar: false)
-            ZStack {
-                VStack(spacing: 0) {
-                    if !chromeMode.bottomActions { conceptColumn(fg) }
-                }
-                .environment(\.dyConceptRailLayout, layout)
-                .scaleEffect(scale, anchor: capsuleOnLeft ? .leading : .trailing)
-                .padding(capsuleOnLeft ? .leading : .trailing,
-                         straightLandscape ? 12 : DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
-                .padding(.bottom, compactV ? max(landscapeReserve, (h - layout.height) / 2)
-                                           : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
-                .animation(.easeOut(duration: 0.2), value: layout)
-                if compactV {
-                    conceptStandaloneLandscapeControls(fg, scale: scale, btnSize: btnSize, edge: edge,
-                                                       straightLandscape: straightLandscape)
-                } else {
-                    conceptStandalonePortraitDock(fg, scale: scale, edge: edge)
-                }
+    /// 各控件独立按边角紧贴布局，绝不铺设整屏透明容器覆盖画面中央手势层。
+    private func conceptStandaloneSideColumn(_ fg: Color) -> some View {
+        let h = standaloneRailHeight
+        let compactV = vSize == .compact
+        let straightLandscape = compactV && !DYDuoMetrics.isDuoHardware
+        let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+        let btnSize = DYRailCapsule.width * scale
+        let landscapeReserve = 12 + btnSize + 10 + max(0, (scale - 1) * 120)
+        let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - landscapeReserve - 12), avatar: false)
+                              : DYConceptRailLayout.forScreen(height: h, avatar: false)
+        return VStack(spacing: 0) {
+            if !chromeMode.bottomActions { conceptColumn(fg) }
+        }
+            .environment(\.dyConceptRailLayout, layout)
+            .scaleEffect(scale, anchor: capsuleOnLeft ? .leading : .trailing)
+            .padding(capsuleOnLeft ? .leading : .trailing,
+                     straightLandscape ? 12 : DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
+            .padding(.bottom, compactV ? max(landscapeReserve, (h - layout.height) / 2)
+                                       : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
+            .animation(.easeOut(duration: 0.2), value: layout)
+            .opacity(standaloneChromeHidden ? 0 : 1)
+            .allowsHitTesting(standaloneChromeInteractive)
+            .animation(.easeOut(duration: 0.15), value: standaloneChromeHidden)
+    }
+
+    private func conceptStandaloneCornerDock(_ fg: Color) -> some View {
+        let compactV = vSize == .compact
+        let straightLandscape = compactV && !DYDuoMetrics.isDuoHardware
+        let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+        let edge = straightLandscape ? 12 : DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug)
+        let btnSize = DYRailCapsule.width * scale
+        return Group {
+            if compactV {
+                conceptStandaloneLandscapeBottomBar(fg, scale: scale, btnSize: btnSize, edge: edge)
+            } else {
+                conceptStandalonePortraitDock(fg, scale: scale, edge: edge)
             }
         }
-        .ignoresSafeArea(.container, edges: (vSize == .compact && !DYDuoMetrics.isDuoHardware) ? [.top, .bottom] : .all)
-        // 沉浸模式下单独视频页右下角仅剩极淡退出圆钮，放大时也保持可用
-        .opacity(boost.boosting || (DYVideoZoomState.hidesChrome && !immersed) ? 0 : 1)
-        .allowsHitTesting(!(DYVideoZoomState.hidesChrome && !immersed))
-        .animation(.easeOut(duration: 0.15), value: boost.boosting || (DYVideoZoomState.hidesChrome && !immersed))
+        .opacity(standaloneChromeHidden ? 0 : 1)
+        .allowsHitTesting(standaloneChromeInteractive)
+        .animation(.easeOut(duration: 0.15), value: standaloneChromeHidden)
     }
 
     private func conceptStandalonePortraitDock(_ fg: Color, scale: CGFloat, edge: CGFloat) -> some View {
@@ -5363,95 +5394,96 @@ struct DYUpstreamVideoPage: View {
         }
         .padding(capsuleOnLeft ? .leading : .trailing, edge)
         .padding(.bottom, DYConceptMetrics.bottom)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: align)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.conceptDock")
     }
 
-    private func conceptStandaloneLandscapeControls(_ fg: Color, scale: CGFloat, btnSize: CGFloat, edge: CGFloat,
-                                                    straightLandscape: Bool) -> some View {
+    private func conceptStandaloneLandscapeBackButton(_ fg: Color, onBack: @escaping () -> Void) -> some View {
+        let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+        let btnSize = DYRailCapsule.width * scale
+        let straightLandscape = vSize == .compact && !DYDuoMetrics.isDuoHardware
+        return Button(action: onBack) {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(fg)
+                .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                .contentShape(Circle())
+                .ddMediaGlassCircle()
+        }
+        .buttonStyle(.plain)
+        .themeShadow(.mediaLabel)
+        .scaleEffect(scale, anchor: .topLeading)
+        .frame(width: btnSize, height: btnSize, alignment: .topLeading)
+        .padding(.leading, straightLandscape ? 12 : max(insets.leading, DYDuoMetrics.windowLeftInset, 14))
+        .padding(.top, max(insets.top, 12))
+        .accessibilityLabel("返回上一层")
+        .accessibilityIdentifier(backIdentifier)
+        .opacity(standaloneChromeHidden ? 0 : 1)
+        .allowsHitTesting(standaloneChromeInteractive)
+        .animation(.easeOut(duration: 0.15), value: standaloneChromeHidden)
+    }
+
+    private func conceptStandaloneLandscapeBottomBar(_ fg: Color, scale: CGFloat, btnSize: CGFloat, edge: CGFloat) -> some View {
         let align: Alignment = capsuleOnLeft ? .bottomLeading : .bottomTrailing
         let unitAnchor: UnitPoint = capsuleOnLeft ? .bottomLeading : .bottomTrailing
-        return ZStack {
-            if let onBack, !chromeHidden {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
-                        .foregroundStyle(fg)
-                        .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
-                        .contentShape(Circle())
-                        .ddMediaGlassCircle()
+        return Group {
+            if immersed && !DYPlaybackVisibility.shared.paused {
+                DYImmersiveExitButton(tint: fg) {
+                    withAnimation(.easeOut(duration: 0.2)) { immersive.on = false }
                 }
-                .buttonStyle(.plain)
-                .themeShadow(.mediaLabel)
-                .scaleEffect(scale, anchor: .topLeading)
-                .frame(width: btnSize, height: btnSize, alignment: .topLeading)
-                .padding(.leading, straightLandscape ? 12 : max(insets.leading, DYDuoMetrics.windowLeftInset, 14))
-                .padding(.top, max(insets.top, 12))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .accessibilityLabel("返回上一层")
-                .accessibilityIdentifier(backIdentifier)
-            }
-            Group {
-                if immersed && !DYPlaybackVisibility.shared.paused {
-                    DYImmersiveExitButton(tint: fg) {
-                        withAnimation(.easeOut(duration: 0.2)) { immersive.on = false }
+            } else {
+                HStack(spacing: 8) {
+                    if orientationLock == DYOrientationLock.landscape.rawValue {
+                        Button { DYOrientationLock.set(.auto) } label: {
+                            Image(systemName: "lock.rotation")
+                                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                .foregroundStyle(fg)
+                                .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                                .contentShape(Circle())
+                                .ddMediaGlassCircle()
+                        }
+                        .buttonStyle(.plain)
+                        .themeShadow(.mediaLabel)
+                        .scaleEffect(scale, anchor: unitAnchor)
+                        .frame(width: btnSize, height: btnSize, alignment: align)
+                        .accessibilityLabel("解除横屏锁定")
+                        .accessibilityIdentifier("douyin.orientation.unlock")
                     }
-                } else {
-                    HStack(spacing: 8) {
-                        if orientationLock == DYOrientationLock.landscape.rawValue {
-                            Button { DYOrientationLock.set(.auto) } label: {
-                                Image(systemName: "lock.rotation")
-                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(fg)
-                                    .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
-                                    .contentShape(Circle())
-                                    .ddMediaGlassCircle()
-                            }
-                            .buttonStyle(.plain)
+                    if item.images.isEmpty, !chromeHidden {
+                        DYConceptSpeedButton(tint: fg)
                             .themeShadow(.mediaLabel)
                             .scaleEffect(scale, anchor: unitAnchor)
                             .frame(width: btnSize, height: btnSize, alignment: align)
-                            .accessibilityLabel("解除横屏锁定")
-                            .accessibilityIdentifier("douyin.orientation.unlock")
+                    }
+                    if !chromeHidden {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { immersive.on.toggle() }
+                        } label: {
+                            Image(systemName: immersed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                .foregroundStyle(fg)
+                                .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                                .contentShape(Circle())
+                                .ddMediaGlassCircle()
                         }
-                        if item.images.isEmpty, !chromeHidden {
-                            DYConceptSpeedButton(tint: fg)
-                                .themeShadow(.mediaLabel)
-                                .scaleEffect(scale, anchor: unitAnchor)
-                                .frame(width: btnSize, height: btnSize, alignment: align)
-                        }
-                        if !chromeHidden {
-                            Button {
-                                withAnimation(.easeOut(duration: 0.2)) { immersive.on.toggle() }
-                            } label: {
-                                Image(systemName: immersed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(fg)
-                                    .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
-                                    .contentShape(Circle())
-                                    .ddMediaGlassCircle()
-                            }
-                            .buttonStyle(.plain)
+                        .buttonStyle(.plain)
+                        .themeShadow(.mediaLabel)
+                        .scaleEffect(scale, anchor: unitAnchor)
+                        .frame(width: btnSize, height: btnSize, alignment: align)
+                        .accessibilityLabel(immersed ? "退出沉浸" : "沉浸")
+                        .accessibilityIdentifier("douyin.standalone.landscape.immersive")
+                    }
+                    if !chromeHidden {
+                        moreMenu(fg, compactCircle: true)
                             .themeShadow(.mediaLabel)
                             .scaleEffect(scale, anchor: unitAnchor)
                             .frame(width: btnSize, height: btnSize, alignment: align)
-                            .accessibilityLabel(immersed ? "退出沉浸" : "沉浸")
-                            .accessibilityIdentifier("douyin.standalone.landscape.immersive")
-                        }
-                        if !chromeHidden {
-                            moreMenu(fg, compactCircle: true)
-                                .themeShadow(.mediaLabel)
-                                .scaleEffect(scale, anchor: unitAnchor)
-                                .frame(width: btnSize, height: btnSize, alignment: align)
-                        }
                     }
                 }
             }
-            .padding(capsuleOnLeft ? .leading : .trailing, edge)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: align)
         }
+        .padding(capsuleOnLeft ? .leading : .trailing, edge)
+        .padding(.bottom, 12)
     }
 
     private func actions(_ fg: Color) -> some View {

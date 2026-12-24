@@ -59,6 +59,7 @@ struct PlayerGestureView: UIViewRepresentable {
         // 单击暂停/续播响应提速近一倍，同时保留双击点赞与连击红心无误停。
         let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleSingle(_:)))
         single.numberOfTapsRequired = 1
+        single.cancelsTouchesInView = false
         single.delegate = c
 
         let long = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.handleLong(_:)))

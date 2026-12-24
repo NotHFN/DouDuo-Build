@@ -2893,7 +2893,12 @@ struct PlayerPage: View {
     }
 
     private func togglePlay() {
-        guard canControlPlayback else { return }
+        // 页面已激活但状态同步稍滞后时立刻补齐，避免首次点击被误拦；若当前可见页尚未被分页器激活则主动请求激活。
+        if !playbackIsActive && isActive { playbackIsActive = true }
+        guard canControlPlayback else {
+            if !isActive { NotificationCenter.default.post(name: .dyRequestActivateVideo, object: id) }
+            return
+        }
         defer { lastNowPlaying = -10; refreshNowPlaying(vlc?.current ?? seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current) }   // 锁屏上的播放/暂停状态马上跟上
         if let v = vlc {
             if isPlaying { v.pause() } else { v.resume() }
@@ -2903,8 +2908,9 @@ struct PlayerPage: View {
             return
         }
         guard let p = player else { return }
-        if isPlaying {
+        if isPlaying || p.rate != 0 {
             seamAudio.pause()
+            p.pause()
             isPlaying = false
         } else {
             isPlaying = true
