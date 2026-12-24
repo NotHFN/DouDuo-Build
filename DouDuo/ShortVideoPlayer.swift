@@ -2909,14 +2909,16 @@ struct PlayerPage: View {
         }
         guard let p = player else { return }
         if isPlaying || p.rate != 0 {
+            // 先写入暂停状态再停播放器，避免 AVPlayer.rateDidChangeNotification 同步触发时误判为被系统打断而自动续播
+            isPlaying = false
+            userPaused = true
             seamAudio.pause()
             p.pause()
-            isPlaying = false
         } else {
             isPlaying = true
+            userPaused = false
             seamAudio.play(rate: playRate, muted: outMuted)
         }
-        userPaused = !isPlaying
         let pos = seamAudio.currentMediaTime ?? p.currentTime().seconds
         dmClock.userToggle(pos, playing: isPlaying, rate: Double(playRate))
         if userPaused && offlineContext?.inLibrary == true { savePosition(pos) }

@@ -2355,11 +2355,12 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         return DYImmersiveState.shared.on || (chromeMode.isConceptRail && hidesConceptNavForLandscape)
     }
     /// 沉浸只在播放时生效：暂停后顶栏 / 状态栏 / 模块入口都回来（直播卡没有暂停态，一直沉浸）
+    /// 先短路被覆盖层/设置/网页遮挡的状态，避免在博主主页或列表播放器内暂停视频时无谓订阅全局暂停态、触发底层首页整树重算。
     private var immersiveOn: Bool {
+        guard !overlayOpen, !showSettings, web == nil else { return false }
         guard tab != .live, !DYPlaybackVisibility.shared.paused else { return false }
         // 概念简洁：视频播放时同样藏时间 / 信号（灵动岛两侧），盖着别的页面时不藏
-        let conceptPlaying = chromeMode.isConceptRail && !overlayOpen && !showSettings && web == nil
-        return DYImmersiveState.shared.on || conceptPlaying
+        return DYImmersiveState.shared.on || chromeMode.isConceptRail
     }
 
     private var chrome: some View {
@@ -2462,6 +2463,15 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         .modifier(DYFeedLifecycle(host: self, feed: feed, live: live, handoffID: handoffID, settingsCoverID: settingsCoverID,
                                   onLaunch: { Task { myUser = try? await bridge.selfProfile() } },
                                   debugOpen: debugOpen))
+        // 挂在稳定的外层宿主（不放在 GeometryReader / DYCommentStage 内部的 feedArea 上），
+        // 避免布局或评论状态变化时反复重评作者主页呈现锚点。
+        .dyHorizontalSlideCover(item: $presentedAuthor, onCoverChange: handleAuthorCoverChange) { a, close in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) },
+                               onAnimatedClose: close,
+                               onWorkPresentationChange: { authorWorkOpen = $0 })
+            }
+        }
     }
 
     /// 调试 DOUDUO_OPEN：需要本界面私有状态的入口
@@ -2816,13 +2826,6 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                          onLogin: { reloadAfterLogin() },
                          onAuthor: { a in openAuthor(a.author) })
                 .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
-        }
-        .dyHorizontalSlideCover(item: $presentedAuthor, onCoverChange: handleAuthorCoverChange) { a, close in
-            NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) },
-                               onAnimatedClose: close,
-                               onWorkPresentationChange: { authorWorkOpen = $0 })
-            }
         }
 
     }
@@ -3994,7 +3997,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     @State private var visibleVideo: DYAweme?
     @State private var cleanScreen = false
     private var statusBarImmersive: Bool {
-        guard mainTab == .home else { return false }
+        guard mainTab == .home, !overlayOpen, !showSettings else { return false }
         let menuImmersive = DYImmersiveState.shared.on && tab != .live && !DYPlaybackVisibility.shared.paused
         // 概念模式：只在 Duo 外屏播放时藏时间 / 信号，暂停或盖着别的页面时再显示；直板机、Duo 内屏不藏
         let conceptPlaying = conceptMode && tab != .live && !overlayOpen && !showSettings

@@ -223,9 +223,13 @@ extension View {
     }
 }
 
-private struct DYSlideSession<Item: Identifiable>: Identifiable {
-    let id = UUID()
-    let item: Item
+private struct DYSlideActionWrapper<Panel: View>: View {
+    let close: DYSlideCloseAction
+    let content: Panel
+
+    var body: some View {
+        content.environment(\.dySlideCloseAction, close)
+    }
 }
 
 private struct DYSlideForwardedEnvironment {
@@ -282,6 +286,9 @@ private struct DYSlideEnvironmentWrapper<Content: View>: View {
     }
 }
 
+/// 通过轻量 UIKit 锚点直接以 `.overFullScreen` 呈现 `DYInteractiveSlideHostController`：
+/// 彻底摆脱多层 SwiftUI `.fullScreenCover` + `.presentationBackground(.clear)` 嵌套桥接，
+/// 避免外层页面（如推荐首页）重算时导致内层已打开的视频播放器被意外拆掉重建并二次滑入。
 private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
     var edgeWidth: CGFloat? = nil
@@ -295,180 +302,357 @@ private struct DYHorizontalSlidePresenter<Item: Identifiable, Panel: View>: View
     @Environment(\.dyStacksLandscapeComments) private var dyStacksLandscapeComments
     @Environment(\.dyDuoLandscapeWindow) private var dyDuoLandscapeWindow
     @Environment(\.dyOpenLiveRoom) private var dyOpenLiveRoom
-    @State private var session: DYSlideSession<Item>?
-    @State private var dismissingSessionID: UUID?
-    @State private var queuedItem: Item?
-    @State private var dismissSignal = 0
-    @State private var coverActive = false
-    @State private var pendingAfterDismiss: (() -> Void)?
-    @State private var dismissFallbackTask: Task<Void, Never>?
-
-    private func notifyCover(_ active: Bool) {
-        guard coverActive != active else { return }
-        coverActive = active
-        onCoverChange(active)
-    }
-
-    private func presentNow(_ target: Item) {
-        dismissFallbackTask?.cancel()
-        dismissFallbackTask = nil
-        dismissingSessionID = nil
-        queuedItem = nil
-        pendingAfterDismiss = nil
-        let next = DYSlideSession(item: target)
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            session = next
-            if item?.id != target.id { item = target }
-        }
-        notifyCover(true)
-    }
-
-    private func beginUnmount(sessionID: UUID, syncBinding: Bool, after: (() -> Void)? = nil) {
-        guard session?.id == sessionID else { return }
-        if let after { pendingAfterDismiss = after }
-        dismissingSessionID = sessionID
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            session = nil
-            if syncBinding { item = nil }
-        }
-        notifyCover(false)
-        // 正常情况下 UIKit 会立刻回调 fullScreenCover.onDismiss；若极罕见场景漏回调，180ms 后自动解锁排队项
-        dismissFallbackTask?.cancel()
-        dismissFallbackTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-            guard !Task.isCancelled, dismissingSessionID == sessionID else { return }
-            completeDismissCycle()
-        }
-    }
-
-    private func completeDismissCycle() {
-        dismissFallbackTask?.cancel()
-        dismissFallbackTask = nil
-        let controlled = dismissingSessionID != nil
-        dismissingSessionID = nil
-        guard session == nil else { return }
-        if let queued = queuedItem {
-            queuedItem = nil
-            presentNow(queued)
-            return
-        }
-        if !controlled {
-            if item != nil { item = nil }
-            notifyCover(false)
-        }
-        if let after = pendingAfterDismiss {
-            pendingAfterDismiss = nil
-            after()
-        }
-    }
 
     func body(content base: Content) -> some View {
-        base
-            .onChange(of: item?.id, initial: true) { _, _ in
-                if let target = item {
-                    if dismissingSessionID != nil {
-                        // 旧弹窗正在 UIKit 异步卸载中：先排队，等真实 onDismiss 回调到达后立刻弹出，不丢立刻重进手势
-                        queuedItem = target
-                        pendingAfterDismiss = nil
-                    } else if session?.item.id != target.id {
-                        presentNow(target)
-                    }
-                } else {
-                    queuedItem = nil
-                    if session != nil {
-                        dismissSignal += 1
-                    }
-                }
-            }
-            .onDisappear {
-                dismissFallbackTask?.cancel()
-                dismissFallbackTask = nil
-            }
-            .background {
-                Color.clear
-                    .allowsHitTesting(false)
-                    .fullScreenCover(item: $session, onDismiss: {
-                        completeDismissCycle()
-                    }) { activeSession in
-                        DYHorizontalSlideBridge(contentID: activeSession.id,
-                                                dismissSignal: dismissSignal,
-                                                edgeWidth: edgeWidth,
-                                                bottomExcludeHeight: bottomExcludeHeight,
-                                                disableSwipeBackInLandscape: disableSwipeBackInLandscape,
-                                                forwardedEnvironment: DYSlideForwardedEnvironment(
-                                                    appTheme: appTheme,
-                                                    ddScale: ddScale,
-                                                    dyHingeClosed: dyHingeClosed,
-                                                    dyStacksLandscapeComments: dyStacksLandscapeComments,
-                                                    dyDuoLandscapeWindow: dyDuoLandscapeWindow,
-                                                    dyOpenLiveRoom: dyOpenLiveRoom
-                                                ),
-                                                onFinishedDismiss: { after in
-                            beginUnmount(sessionID: activeSession.id, syncBinding: true, after: after)
-                        }) { close in
-                            content(activeSession.item, close)
-                                .environment(\.dySlideCloseAction, close)
-                        }
-                        .id(activeSession.id)
-                        .ignoresSafeArea()
-                        .presentationBackground(.clear)
-                    }
-                    .transaction { $0.disablesAnimations = true }
-            }
+        base.background {
+            DYHorizontalSlideAnchor(
+                item: $item,
+                edgeWidth: edgeWidth,
+                bottomExcludeHeight: bottomExcludeHeight,
+                disableSwipeBackInLandscape: disableSwipeBackInLandscape,
+                forwardedEnvironment: DYSlideForwardedEnvironment(
+                    appTheme: appTheme,
+                    ddScale: ddScale,
+                    dyHingeClosed: dyHingeClosed,
+                    dyStacksLandscapeComments: dyStacksLandscapeComments,
+                    dyDuoLandscapeWindow: dyDuoLandscapeWindow,
+                    dyOpenLiveRoom: dyOpenLiveRoom
+                ),
+                onCoverChange: onCoverChange,
+                content: content
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        }
     }
 }
 
-private struct DYHorizontalSlideBridge<ContentID: Equatable, Panel: View>: UIViewControllerRepresentable {
-    let contentID: ContentID
-    let dismissSignal: Int
+private struct DYHorizontalSlideAnchor<Item: Identifiable, Panel: View>: UIViewRepresentable {
+    @Binding var item: Item?
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
     var disableSwipeBackInLandscape = false
     let forwardedEnvironment: DYSlideForwardedEnvironment
-    let onFinishedDismiss: ((() -> Void)?) -> Void
-    let content: (DYSlideCloseAction) -> Panel
+    let onCoverChange: (Bool) -> Void
+    let content: (Item, DYSlideCloseAction) -> Panel
 
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let v = AnchorView()
+        v.isUserInteractionEnabled = false
+        v.coordinator = context.coordinator
+        context.coordinator.anchor = v
+        return v
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.coordinator = context.coordinator
+        context.coordinator.anchor = view
+        context.coordinator.update(self)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
+        view.coordinator = nil
+        coordinator.teardown()
+    }
+
+    final class AnchorView: UIView {
+        weak var coordinator: Coordinator?
+
+        /// 找到当前层级最顶部的非子控制器（如根 UIHostingController 或外层 DYInteractiveSlideHostController），
+        /// 使内层覆盖层直接挂在该层级上呈现，外层滑退手势自动通过 `presentedViewController == nil` 让位。
+        var presentationHostViewController: UIViewController? {
+            var r: UIResponder? = next
+            var owning: UIViewController?
+            while let cur = r {
+                if let vc = cur as? UIViewController {
+                    owning = vc
+                    break
+                }
+                r = cur.next
+            }
+            guard var host = owning else { return nil }
+            while let parent = host.parent {
+                host = parent
+            }
+            return host
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                coordinator?.scheduleReconcile()
+            }
+        }
+    }
+
+    @MainActor
     final class Coordinator {
-        var lastContentID: ContentID
-        var lastDismissSignal: Int
-        init(contentID: ContentID, signal: Int) {
-            lastContentID = contentID
-            lastDismissSignal = signal
+        var parent: DYHorizontalSlideAnchor
+        weak var anchor: AnchorView?
+        private weak var presentedVC: DYInteractiveSlideHostController<DYSlideActionWrapper<Panel>>?
+        private var presentedSessionID: UUID?
+        private var presentedItemID: Item.ID?
+        private var dismissingSessionID: UUID?
+        private var queuedItem: Item?
+        private var coverActive = false
+        private var pendingAfterDismiss: (() -> Void)?
+        private var dismissFallbackTask: Task<Void, Never>?
+        private var presentRetryTask: Task<Void, Never>?
+        private var reconcileScheduled = false
+        private var isPresenting = false
+        private var tornDown = false
+
+        init(_ parent: DYHorizontalSlideAnchor) {
+            self.parent = parent
         }
-    }
 
-    func makeCoordinator() -> Coordinator { Coordinator(contentID: contentID, signal: dismissSignal) }
-
-    func makeUIViewController(context: Context) -> DYInteractiveSlideHostController<Panel> {
-        context.coordinator.lastContentID = contentID
-        context.coordinator.lastDismissSignal = dismissSignal
-        let vc = DYInteractiveSlideHostController(environment: forwardedEnvironment,
-                                                  onFinishedDismiss: onFinishedDismiss,
-                                                  content: content)
-        vc.edgeWidth = edgeWidth
-        vc.bottomExcludeHeight = bottomExcludeHeight
-        vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
-        return vc
-    }
-
-    func updateUIViewController(_ vc: DYInteractiveSlideHostController<Panel>, context: Context) {
-        vc.onFinishedDismiss = onFinishedDismiss
-        vc.edgeWidth = edgeWidth
-        vc.bottomExcludeHeight = bottomExcludeHeight
-        vc.disableSwipeBackInLandscape = disableSwipeBackInLandscape
-        vc.syncEnvironment(forwardedEnvironment)
-        if context.coordinator.lastDismissSignal != dismissSignal {
-            context.coordinator.lastDismissSignal = dismissSignal
-            vc.dismissAnimated()
-            return
+        func update(_ next: DYHorizontalSlideAnchor) {
+            parent = next
+            if let vc = presentedVC {
+                vc.edgeWidth = next.edgeWidth
+                vc.bottomExcludeHeight = next.bottomExcludeHeight
+                vc.disableSwipeBackInLandscape = next.disableSwipeBackInLandscape
+                vc.syncEnvironment(next.forwardedEnvironment)
+            }
+            if isPresenting { return }
+            let desiredID = next.item?.id
+            if desiredID == presentedItemID && dismissingSessionID == nil && (desiredID == nil || presentedVC != nil) {
+                presentRetryTask?.cancel()
+                presentRetryTask = nil
+                return
+            }
+            scheduleReconcile()
         }
-        if context.coordinator.lastContentID != contentID {
-            context.coordinator.lastContentID = contentID
-            vc.updateRoot(content)
+
+        func scheduleReconcile() {
+            guard !tornDown, !reconcileScheduled else { return }
+            reconcileScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.tornDown else { return }
+                    self.reconcileScheduled = false
+                    self.reconcile()
+                }
+            }
+        }
+
+        private func notifyCover(_ active: Bool) {
+            guard coverActive != active else { return }
+            coverActive = active
+            parent.onCoverChange(active)
+        }
+
+        private func reconcile(retryAttempt: Int = 0) {
+            guard !tornDown else { return }
+            if let target = parent.item {
+                if dismissingSessionID != nil {
+                    // 旧弹窗正在 UIKit 异步卸载中：先排队，等真实 dismiss 回调到达后立刻弹出，不丢立刻重进手势
+                    queuedItem = target
+                    pendingAfterDismiss = nil
+                    return
+                }
+                if presentedItemID == target.id, let vc = presentedVC, vc.presentingViewController != nil, !vc.isBeingDismissed {
+                    return
+                }
+                if let activeSession = presentedSessionID, presentedVC != nil {
+                    // 外部直接把 item 从 A 换成 B：先无动画卸载旧会话，完成后立刻弹出 B
+                    queuedItem = target
+                    pendingAfterDismiss = nil
+                    beginUnmount(sessionID: activeSession, syncBinding: false)
+                    return
+                }
+                presentNow(target, retryAttempt: retryAttempt)
+            } else {
+                queuedItem = nil
+                presentRetryTask?.cancel()
+                presentRetryTask = nil
+                if let vc = presentedVC, dismissingSessionID == nil {
+                    // 外部绑定已置 nil：清掉 presentedItemID，若在滑出动画期间立刻再次打开同一条目也能无缝接管重开
+                    presentedItemID = nil
+                    vc.dismissAnimated()
+                }
+            }
+        }
+
+        private func presentNow(_ target: Item, retryAttempt: Int = 0) {
+            guard !tornDown else { return }
+            guard let anchor, anchor.window != nil, let host = anchor.presentationHostViewController else {
+                schedulePresentRetry(expectedID: target.id, attempt: retryAttempt + 1, limit: 24)
+                return
+            }
+            let presenter: UIViewController
+            if let existing = host.presentedViewController ?? host.children.compactMap(\.presentedViewController).first {
+                // 等待正在退场的同层旧弹窗（如刚收起的评论/消息页）卸载完毕；若旧弹窗持续存在（非退场），短暂等待后叠在其顶层呈现
+                let maxWaitAttempts = existing.isBeingDismissed ? 24 : 6
+                if retryAttempt < maxWaitAttempts {
+                    schedulePresentRetry(expectedID: target.id, attempt: retryAttempt + 1, limit: 24)
+                    return
+                }
+                var top = existing
+                while let next = top.presentedViewController, !next.isBeingDismissed {
+                    top = next
+                }
+                guard !top.isBeingDismissed else {
+                    schedulePresentRetry(expectedID: target.id, attempt: retryAttempt + 1, limit: 24)
+                    return
+                }
+                presenter = top
+            } else {
+                presenter = host
+            }
+
+            presentRetryTask?.cancel()
+            presentRetryTask = nil
+            dismissFallbackTask?.cancel()
+            dismissFallbackTask = nil
+            dismissingSessionID = nil
+            queuedItem = nil
+            pendingAfterDismiss = nil
+
+            let sessionID = UUID()
+            let contentBuilder = parent.content
+            isPresenting = true
+            defer { isPresenting = false }
+
+            // 先触发 onCoverChange(true) 递增 DDPlayback.coverDepth，再构造子页面（确保内层 DYListPlayer 捕获最新 coverLevel）
+            presentedSessionID = sessionID
+            presentedItemID = target.id
+            notifyCover(true)
+            guard !tornDown, presentedSessionID == sessionID else { return }
+
+            let vc = DYInteractiveSlideHostController<DYSlideActionWrapper<Panel>>(
+                environment: parent.forwardedEnvironment,
+                onFinishedDismiss: { [weak self] after in
+                    self?.beginUnmount(sessionID: sessionID, syncBinding: true, after: after)
+                },
+                content: { close in
+                    DYSlideActionWrapper(close: close, content: contentBuilder(target, close))
+                }
+            )
+            vc.modalPresentationStyle = .overFullScreen
+            vc.edgeWidth = parent.edgeWidth
+            vc.bottomExcludeHeight = parent.bottomExcludeHeight
+            vc.disableSwipeBackInLandscape = parent.disableSwipeBackInLandscape
+            vc.onUnexpectedDismiss = { [weak self] in
+                self?.handleUnexpectedDismiss(sessionID: sessionID)
+            }
+
+            presentedVC = vc
+            presenter.present(vc, animated: false)
+            if vc.presentingViewController == nil && presenter.presentedViewController !== vc {
+                presentedVC = nil
+                presentedSessionID = nil
+                presentedItemID = nil
+                notifyCover(false)
+                schedulePresentRetry(expectedID: target.id, attempt: retryAttempt + 1, limit: 24)
+            }
+        }
+
+        private func schedulePresentRetry(expectedID: Item.ID, attempt: Int, limit: Int) {
+            guard !tornDown, attempt <= limit else { return }
+            presentRetryTask?.cancel()
+            presentRetryTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+                guard let self, !Task.isCancelled, !self.tornDown else { return }
+                if self.parent.item?.id == expectedID {
+                    self.reconcile(retryAttempt: attempt)
+                } else {
+                    self.reconcile()
+                }
+            }
+        }
+
+        private func beginUnmount(sessionID: UUID, syncBinding: Bool, after: (() -> Void)? = nil) {
+            guard presentedSessionID == sessionID else { return }
+            if let after { pendingAfterDismiss = after }
+            let vc = presentedVC
+            dismissingSessionID = sessionID
+            presentedVC = nil
+            presentedSessionID = nil
+            presentedItemID = nil
+            if syncBinding, parent.item != nil {
+                parent.item = nil
+            }
+            notifyCover(false)
+
+            let finish = { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.completeDismissCycle(sessionID: sessionID)
+                }
+            }
+            if let vc, vc.presentingViewController != nil {
+                vc.dismiss(animated: false, completion: finish)
+                // 正常情况下 UIKit 会立刻回调 dismiss completion；若极罕见场景漏回调，180ms 后自动解锁排队项
+                dismissFallbackTask?.cancel()
+                dismissFallbackTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                    guard let self, !Task.isCancelled, self.dismissingSessionID == sessionID else { return }
+                    self.completeDismissCycle(sessionID: sessionID)
+                }
+            } else {
+                finish()
+            }
+        }
+
+        private func completeDismissCycle(sessionID: UUID) {
+            guard dismissingSessionID == sessionID else { return }
+            dismissFallbackTask?.cancel()
+            dismissFallbackTask = nil
+            dismissingSessionID = nil
+            guard !tornDown, presentedVC == nil else { return }
+            if let queued = queuedItem {
+                queuedItem = nil
+                presentNow(queued)
+                return
+            }
+            if let after = pendingAfterDismiss {
+                pendingAfterDismiss = nil
+                after()
+            }
+        }
+
+        private func handleUnexpectedDismiss(sessionID: UUID) {
+            guard presentedSessionID == sessionID, dismissingSessionID == nil else { return }
+            let dismissedItemID = presentedItemID
+            presentedVC = nil
+            presentedSessionID = nil
+            presentedItemID = nil
+            if !tornDown, let dismissedItemID, parent.item?.id == dismissedItemID {
+                parent.item = nil
+            }
+            notifyCover(false)
+        }
+
+        func teardown() {
+            tornDown = true
+            presentRetryTask?.cancel()
+            presentRetryTask = nil
+            dismissFallbackTask?.cancel()
+            dismissFallbackTask = nil
+            queuedItem = nil
+            pendingAfterDismiss = nil
+            dismissingSessionID = nil
+            let vc = presentedVC
+            presentedVC = nil
+            presentedSessionID = nil
+            presentedItemID = nil
+            let wasActive = coverActive
+            coverActive = false
+            if let vc, vc.presentingViewController != nil, !vc.isBeingDismissed {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if vc.presentingViewController != nil, !vc.isBeingDismissed {
+                            vc.dismiss(animated: false)
+                        }
+                    }
+                }
+            }
+            if wasActive {
+                let onCoverChange = parent.onCoverChange
+                DispatchQueue.main.async { onCoverChange(false) }
+            }
         }
     }
 }
@@ -485,7 +669,8 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         return tx > width * 0.30 || (tx + vx * 0.18 > width * 0.45)
     }
 
-    var onFinishedDismiss: ((() -> Void)?) -> Void
+    var onFinishedDismiss: @MainActor ((() -> Void)?) -> Void
+    var onUnexpectedDismiss: (@MainActor () -> Void)?
     var edgeWidth: CGFloat? = nil
     var bottomExcludeHeight: CGFloat = 0
     var disableSwipeBackInLandscape = false
@@ -508,7 +693,7 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
     private var pendingAfterDismiss: (() -> Void)?
 
     init(environment: DYSlideForwardedEnvironment,
-         onFinishedDismiss: @escaping ((() -> Void)?) -> Void,
+         onFinishedDismiss: @escaping @MainActor ((() -> Void)?) -> Void,
          content: @escaping (DYSlideCloseAction) -> Panel) {
         self.environmentBox = DYSlideEnvironmentBox(environment)
         self.onFinishedDismiss = onFinishedDismiss
@@ -534,13 +719,10 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         environmentBox.sync(environment)
     }
 
-    func updateRoot(_ content: @escaping (DYSlideCloseAction) -> Panel) {
-        hosting?.rootView = DYSlideEnvironmentWrapper(box: environmentBox, content: content(makeCloseAction()))
-    }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.accessibilityViewIsModal = true
 
         scrimView.backgroundColor = .black
         scrimView.alpha = 0
@@ -597,6 +779,15 @@ private final class DYInteractiveSlideHostController<Panel: View>: UIViewControl
         super.viewDidAppear(animated)
         if !hasEntered && pageContainer.bounds.width > 0 {
             animateIn()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard !closing, !finished else { return }
+        if isBeingDismissed || (presentingViewController == nil && parent == nil) {
+            finished = true
+            onUnexpectedDismiss?()
         }
     }
 
