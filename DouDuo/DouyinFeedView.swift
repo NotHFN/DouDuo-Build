@@ -373,7 +373,6 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     }
     private var readyWaiters: [ReadyWait] = []
     private var pageFailCount = 0
-    private var lastWebTerminate = Date.distantPast
     private var pageOnlyFailStreak = 0
     private var lastPageSelfHeal = Date.distantPast
     /// 网页内容进程已被回收、还没重开
@@ -659,13 +658,6 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         notePageLoadFailed(error)
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        DYLiveModel.log("DDPAGE process-terminated host=\(startURL.host ?? "")")
-        guard Date().timeIntervalSince(lastWebTerminate) > 5 else { return }
-        lastWebTerminate = Date()
-        reload()
     }
 
     /// 首屏在权限弹窗期间失败时不要把 `waitReady` 挂死。取消（自己 reload 引起的 -999）忽略。
