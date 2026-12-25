@@ -2709,10 +2709,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             authorTarget = nil
         case .toggleImmersive:
             guard tab != .live else { return }
-            // 沉浸模式统一只通过右下角按钮退出，避免双指缩小/下滑手势误退沉浸
-            if !DYImmersiveState.shared.on {
-                withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = true }
-            }
+            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on.toggle() }
         case .toggleComments:
             guard tab != .live else { return }
             if !showComments, tab == .follow { followCommentItem = DYTwoFingerCurrentVideo.video }
@@ -4386,8 +4383,13 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             withAnimation(.snappy) { authorTarget = nil }
         case .toggleImmersive:
             guard tab != .live else { return }
-            if !cleanScreen {
-                withAnimation(.easeOut(duration: 0.2)) { cleanScreen = true }
+            withAnimation(.easeOut(duration: 0.2)) {
+                if cleanScreen || DYImmersiveState.shared.on {
+                    cleanScreen = false
+                    DYImmersiveState.shared.on = false
+                } else {
+                    cleanScreen = true
+                }
             }
         case .toggleComments:
             guard tab != .live, commentAweme != nil else { return }
