@@ -767,6 +767,7 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
     @State private var closing = false
     @State private var exitOffset: CGFloat = 0
     @State private var dismissTask: Task<Void, Never>?
+    @State private var keyboardUp = false
     let kind: DYBottomSheetKind
     var hidesStatusBar = false
     var onFinishedDismiss: (() -> Void)? = nil
@@ -837,8 +838,10 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
             }
             .allowsHitTesting(!closing)
         }
-        // Respect the keyboard, while the glass reaches the physical edges.
-        .ignoresSafeArea(.container)
+        // 键盘弹着才给它让位；没弹时系统偶尔残留一截键盘安全区，面板会悬空、底下露出视频
+        .ignoresSafeArea(keyboardUp ? .container : .all)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .dyDisableVerticalToolbar()
         .onAppear {
             if reduceMotion { appeared = true }
@@ -1021,8 +1024,9 @@ struct DYCommentPlayerLayout<Video: View>: View {
     @State private var captionItem: DYAweme?
     @State private var openedCommentsManually = false
     @State private var bookFoldComments = false
-    @State private var cleanScreen = false
     @State private var slideBlockID = UUID()
+    /// 沉浸：经典的沉浸按钮、双指下滑、「更多」里的沉浸是同一个开关
+    private var cleanScreen: Bool { DYImmersiveState.shared.listOn }
     var focus: DYCommentFocus? = nil
     var onBack: () -> Void
     var backIdentifier = "douyin.list.back"
@@ -1132,7 +1136,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
             .overlayPreferenceValue(DYActiveVideoActionsKey.self) { actions in
                 if #available(iOS 27.1, *), usesClassicLayout {
                     DYNativeVideoActions(actions: showsComments || layout.showsPane ? nil : actions,
-                                         isClean: cleanScreen, onToggleClean: { cleanScreen.toggle() },
+                                         isClean: cleanScreen, onToggleClean: { DYImmersiveState.shared.listOn.toggle() },
                                          onBack: onBack, backIdentifier: backIdentifier)
                         .id(horizontalCommentStatus || hidesCommentStatus)
                         .frame(width: layout.videoSize.width)

@@ -145,9 +145,17 @@ final class DYImmersiveState {
     static let shared = DYImmersiveState()
     var on = false {
         didSet {
-            if !on { DYVideoZoomState.clearChromeHide() }
+            if !on && !listOn { DYVideoZoomState.clearChromeHide() }
         }
     }
+    /// 点进去的视频（作者主页、搜索、分享）自己的沉浸开关
+    var listOn = false {
+        didSet {
+            if !listOn && !on { DYVideoZoomState.clearChromeHide() }
+        }
+    }
+    /// 开着的点进去的播放页（后开的在后面）：双指手势只归最上面那层，首页不跟着响应
+    var listPages: [UUID] = []
 }
 
 struct DYImmersiveExitButton: View {

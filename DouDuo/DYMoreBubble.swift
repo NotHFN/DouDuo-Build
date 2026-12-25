@@ -98,6 +98,7 @@ struct DYMoreBubbleView: View {
                         .accessibilityHidden(true)
                     panel(tail: tail, tailBottom: tailBottom)
                         .frame(width: w)
+                        .frame(maxHeight: max(160, bottomY - 8), alignment: .bottom)
                         .padding(.leading, max(0, x))
                         .padding(.bottom, max(0, geo.size.height - bottomY))
                         .transition(.asymmetric(
@@ -129,8 +130,10 @@ struct DYMoreBubbleView: View {
                 .accessibilityIdentifier("douyin.more.close")
             }
             .padding(.leading, 6)
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(visibleItems) { item in tile(item) }
+            // 矮屏（横屏）放不下全部格子时可以上下滑
+            ViewThatFits(in: .vertical) {
+                grid(columns)
+                ScrollView { grid(columns) }.scrollIndicators(.visible)
             }
             if showsSpeedRow { speedRow }
         }
@@ -141,6 +144,12 @@ struct DYMoreBubbleView: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.morePanel")
+    }
+
+    private func grid(_ columns: [GridItem]) -> some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(visibleItems) { item in tile(item) }
+        }
     }
 
     private var speedRow: some View {

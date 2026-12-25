@@ -622,6 +622,8 @@ struct PlayerPage: View {
     /// 首帧看门狗：接管起播后 800ms 没拿到像素帧（解码器解不动）→ 同一条换 VLC 软解，一条只降级一次
     @State private var ffWatch = DDFirstFrameWatch()
     @State private var ffFellBack = false
+    /// 画面卡住（只有声音）已经重建过一次
+    @State private var ffRebuilt = false
     /// 画面层报过 isReadyForDisplay（firstFrame 会被时间轴走动置真，不能拿来判「真出画」）
     @State private var layerReady = false
     /// 秒开期间：高清播放器（静音、几乎透明地叠在低清上面缓冲），就绪后淡入接管
@@ -691,11 +693,11 @@ struct PlayerPage: View {
         offlineContext?.onPositionUpdate?(seconds)
     }
 
-    private func restorePosition(_ seconds: Double, using player: AVPlayer) {
+    private func restorePosition(_ seconds: Double, using player: AVPlayer, exact: Bool = false) {
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         guard offlineContext?.inLibrary == true else {
             // 重建接手（开关侧栏评论）要精确落点：默认容差会吸到前一个关键帧，关评论时往回跳好几秒
-            if handoffPosition != nil { player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) }
+            if exact || handoffPosition != nil { player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) }
             else { player.seek(to: time) }
             return
         }
@@ -1187,7 +1189,7 @@ struct PlayerPage: View {
     }
 
     private func pushRailProgress() {
-        guard isActive, isRailChrome || progressOnRail || DYImmersiveState.shared.on else { return }
+        guard isActive, isRailChrome || progressOnRail || DYImmersiveState.shared.on || DYImmersiveState.shared.listOn else { return }
         let pos = seeking ? seekPreview : current
         DDRailProgress.shared.update(id: id, fraction: duration > 0 ? pos / duration : 0, seeking: seeking)
     }
@@ -1620,9 +1622,16 @@ struct PlayerPage: View {
         let magnified = nextScale > DYVideoFit.releasedScale + 0.02
         if isDouyinLandscape {
             if magnified { DYLandscapeHUDState.shared.hideControls() }
-        } else if nextScale > DYVideoFit.pinchFillAbove, !DYImmersiveState.shared.on {
-            // 竖屏双指放大超过阈值自动进入沉浸模式；后续双指缩小 / 还原 / 切条不退出沉浸，可由右下角退出按钮或双指下滑退出
-            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = true }
+        } else if nextScale > DYVideoFit.pinchFillAbove {
+            let inList = !DYImmersiveState.shared.listPages.isEmpty
+            let alreadyOn = inList ? DYImmersiveState.shared.listOn : DYImmersiveState.shared.on
+            if !alreadyOn {
+                // 竖屏双指放大超过阈值自动进入沉浸模式；后续双指缩小 / 还原 / 切条不退出沉浸，可由右下角退出按钮或双指下滑退出
+                withAnimation(.easeOut(duration: 0.2)) {
+                    if inList { DYImmersiveState.shared.listOn = true }
+                    else { DYImmersiveState.shared.on = true }
+                }
+            }
         }
         DYVideoZoomState.set(isActive && (pinchActive || nextScale > DYVideoFit.releasedScale + 0.01),
                              chromeHidden: magnified, owner: playbackID)
@@ -2281,6 +2290,16 @@ struct PlayerPage: View {
                 let it = p.currentItem
                 DYLiveModel.log("DDFIRSTFRAME \(tag) ms=\(ms) fallback=vlc st=\(it?.status.rawValue ?? -1) tcs=\(p.timeControlStatus.rawValue) t=\(String(format: "%.2f", pos)) buf=\(String(format: "%.1f", DYPlaybackTelemetry.bufferedAhead(p)))s size=\(Int(it?.presentationSize.width ?? 0))x\(Int(it?.presentationSize.height ?? 0))")
                 startVLC(resumeAt: pos.isFinite && pos > 0.3 ? pos : 0)
+            },
+            unfreeze: { again, ms in
+                guard player === p, vlc == nil else { return }
+                let pos = p.currentTime().seconds
+                guard pos.isFinite else { return }
+                // 重建一条只做一次，避免重建后又判卡住来回拆
+                let willRebuild = again && !ffRebuilt
+                DYLiveModel.log("DDUNFREEZE \(tag) ms=\(ms) t=\(String(format: "%.2f", pos)) do=\(willRebuild ? "rebuild" : (again ? "none" : "seek"))")
+                if willRebuild { ffRebuilt = true; rebuild(exact: true) }
+                else if !again { seekTo(pos) }
             }))
     }
 
@@ -2366,7 +2385,8 @@ struct PlayerPage: View {
         return here
     }
 
-    private func rebuild() {
+    /// exact：精确落回原进度（默认容差会吸到前一个关键帧，画面卡住重建时会往回跳）
+    private func rebuild(exact: Bool = false) {
         cancelUpgrade()
         teardownPlayerOnly()
         seekInFlight = nil
@@ -2400,7 +2420,7 @@ struct PlayerPage: View {
         ffWatch.attach(item)
         let localResume = rebuildResumePosition
         if let localResume {
-            restorePosition(localResume, using: p)
+            restorePosition(localResume, using: p, exact: exact)
             DYStreamStore.shared.setPlayhead(id, localResume)
         }
         DYLiveModel.log("DDREBUILD \(id.suffix(6)) resume=\(localResume.map { String(format: "%.1f", $0) } ?? "nil") src=\(streamAsset != nil ? "stream" : (source == altURL ? "alt" : source.isFileURL ? "file" : "url"))")
